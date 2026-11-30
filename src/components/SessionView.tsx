@@ -1,0 +1,640 @@
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  Flag,
+  History,
+  Layers,
+  LayoutGrid,
+  Play,
+  Plus,
+  Sparkles,
+  Trophy,
+  UserPlus,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
+import type {
+  CourtFlowMode,
+  MatchScore,
+  MatchWinner,
+  Session,
+} from '../types';
+import { computePlayerStats, getCourtMode, playersRequiredForMode } from '../engine/stats';
+import { isRoundInProgress } from '../engine/session';
+import { CourtCard } from './CourtCard';
+import { UpcomingPreview } from './UpcomingPreview';
+import { PlayersPanel } from './PlayersPanel';
+import { HistoryPanel } from './HistoryPanel';
+
+type ActiveTab = 'courts' | 'players' | 'history';
+
+interface SessionViewProps {
+  session: Session;
+  onAddPlayer: (name: string) => void;
+  onAddFixedPair: (nameA: string, nameB: string) => void;
+  onPairPlayers: (idA: string, idB: string) => void;
+  onUnpairPlayers: (pairId: string) => void;
+  onTogglePlayerStatus: (playerId: string) => void;
+  onRemovePlayer: (playerId: string) => void;
+  onAddCourt: () => void;
+  onRemoveCourt: (courtId: string) => void;
+  onRenameCourt: (courtId: string, newName: string) => void;
+  onSetCourtFlow: (flow: CourtFlowMode) => void;
+  onSetAutoAssignNext: (enabled: boolean) => void;
+  onReshuffleUpcoming: () => void;
+  onAssignCourt: (courtId: string) => void;
+  onAssignAllOpen: () => void;
+  onStartNextRound: () => void;
+  onRerollCourt: (courtId: string) => void;
+  onSwapPlayer: (courtId: string, outId: string, inId: string) => void;
+  onCancelCourt: (courtId: string) => void;
+  onCompleteMatch: (
+    courtId: string,
+    result?: { score?: MatchScore; winner?: MatchWinner },
+  ) => void;
+  onUndoLastMatch: () => void;
+  onUpdateMatchResult: (
+    matchId: string,
+    result: { score?: MatchScore; winner?: MatchWinner },
+  ) => void;
+  onFinishSession: () => void;
+}
+
+export function SessionView({
+  session,
+  onAddPlayer,
+  onAddFixedPair,
+  onPairPlayers,
+  onUnpairPlayers,
+  onTogglePlayerStatus,
+  onRemovePlayer,
+  onAddCourt,
+  onRemoveCourt,
+  onRenameCourt,
+  onSetCourtFlow,
+  onSetAutoAssignNext,
+  onReshuffleUpcoming,
+  onAssignCourt,
+  onAssignAllOpen,
+  onStartNextRound,
+  onRerollCourt,
+  onSwapPlayer,
+  onCancelCourt,
+  onCompleteMatch,
+  onUndoLastMatch,
+  onUpdateMatchResult,
+  onFinishSession,
+}: SessionViewProps) {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('courts');
+  const [showFinishModal, setShowFinishModal] = useState(false);
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
+  const [quickName, setQuickName] = useState('');
+  const [quickPairB, setQuickPairB] = useState('');
+
+  const stats = useMemo(() => computePlayerStats(session), [session]);
+  const playerById = useMemo(
+    () => new Map(session.players.map((p) => [p.id, p])),
+    [session.players],
+  );
+
+  const isFixedDoubles =
+    session.mode === 'doubles' && session.partnerMode === 'fixed';
+
+  const waitingPlayers = useMemo(() => {
+    return session.players
+      .filter((p) => p.status === 'active' && !stats[p.id]?.isOnCourt)
+      .sort((a, b) => {
+        const sa = stats[a.id];
+        const sb = stats[b.id];
+        if ((sa?.effectiveGames ?? 0) !== (sb?.effectiveGames ?? 0)) {
+          return (sa?.effectiveGames ?? 0) - (sb?.effectiveGames ?? 0);
+        }
+        if ((sa?.lastPlayedSeq ?? 0) !== (sb?.lastPlayedSeq ?? 0)) {
+          return (sa?.lastPlayedSeq ?? 0) - (sb?.lastPlayedSeq ?? 0);
+        }
+        return a.name.localeCompare(b.name);
+      });
+  }, [session.players, stats]);
+
+  const availableFixedPairsCount = useMemo(() => {
+    if (!isFixedDoubles) return 0;
+    return session.pairs.filter((pair) => {
+      const [p1, p2] = pair.playerIds;
+      const a = playerById.get(p1);
+      const b = playerById.get(p2);
+      return (
+        a &&
+        b &&
+        a.status === 'active' &&
+        b.status === 'active' &&
+        !stats[a.id]?.isOnCourt &&
+        !stats[b.id]?.isOnCourt
+      );
+    }).length;
+  }, [isFixedDoubles, session.pairs, playerById, stats]);
+
+  const roundActive = isRoundInProgress(session);
+  const activeCourtsCount = session.courts.filter(
+    (c) => c.currentMatch !== null,
+  ).length;
+  const openAssignableCourts = session.courts.filter((c) => {
+    if (c.currentMatch !== null) return false;
+    if (
+      session.courtFlow === 'synchronized' &&
+      roundActive &&
+      c.completedRoundNumber === session.currentRound
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const canFillAtLeastOneCourt = useMemo(() => {
+    if (openAssignableCourts.length === 0) return false;
+    if (isFixedDoubles) return availableFixedPairsCount >= 2;
+    const minNeeded = Math.min(
+      ...openAssignableCourts.map((c) =>
+        playersRequiredForMode(getCourtMode(session, c.id)),
+      ),
+    );
+    return waitingPlayers.length >= minNeeded;
+  }, [
+    openAssignableCourts,
+    isFixedDoubles,
+    availableFixedPairsCount,
+    session,
+    waitingPlayers.length,
+  ]);
+
+  const modeSummary =
+    session.mode === 'singles'
+      ? 'Singles'
+      : `Doubles · ${session.partnerMode === 'fixed' ? 'Fixed Pairs' : 'Random Partners'}`;
+
+  const handleQuickAddSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (isFixedDoubles && quickName.trim() && quickPairB.trim()) {
+      onAddFixedPair(quickName.trim(), quickPairB.trim());
+      setQuickName('');
+      setQuickPairB('');
+      setShowQuickAdd(false);
+      return;
+    }
+    const names = quickName
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (names.length === 0) return;
+    for (const n of names) {
+      onAddPlayer(n);
+    }
+    setQuickName('');
+    setQuickPairB('');
+    setShowQuickAdd(false);
+  };
+
+  const handleFinishSessionClick = () => {
+    if (activeCourtsCount === 0 && session.matchHistory.length > 0) {
+      onFinishSession();
+    } else {
+      setShowFinishModal(true);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-stone-50 pb-20">
+      {/* Sticky Header */}
+      <header className="sticky top-0 z-20 bg-emerald-950 text-white shadow-sm">
+        <div className="mx-auto max-w-5xl px-4 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-lime-300 text-lg text-emerald-950">
+                🎾
+              </div>
+              <div className="min-w-0">
+                <h1 className="truncate text-base font-bold leading-tight">
+                  Tenplay
+                </h1>
+                <p className="truncate text-xs text-emerald-200">
+                  {modeSummary} · {session.players.length} players
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* Court Flow Switcher */}
+              <div
+                className="hidden items-center rounded-xl bg-emerald-900/90 p-0.5 text-xs font-semibold sm:inline-flex"
+                title="Switch court progression mode"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSetCourtFlow('independent')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 transition ${
+                    session.courtFlow === 'independent'
+                      ? 'bg-lime-300 text-emerald-950'
+                      : 'text-emerald-200 hover:text-white'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  Independent
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetCourtFlow('synchronized')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 transition ${
+                    session.courtFlow === 'synchronized'
+                      ? 'bg-lime-300 text-emerald-950'
+                      : 'text-emerald-200 hover:text-white'
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  Rounds
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleFinishSessionClick}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-lime-300 px-3.5 py-2 text-xs font-extrabold text-emerald-950 shadow-xs transition hover:bg-lime-200 active:scale-[0.99]"
+              >
+                <Flag className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">End &amp; Rankings</span>
+                <span className="sm:hidden">Finish</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Tab Bar */}
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <nav className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-emerald-900/80 p-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('courts')}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+                  activeTab === 'courts'
+                    ? 'bg-white text-emerald-950 shadow-xs'
+                    : 'text-emerald-100 hover:bg-emerald-800/60'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Courts ({session.courts.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('players')}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+                  activeTab === 'players'
+                    ? 'bg-white text-emerald-950 shadow-xs'
+                    : 'text-emerald-100 hover:bg-emerald-800/60'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                Rankings ({session.players.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('history')}
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold transition ${
+                  activeTab === 'history'
+                    ? 'bg-white text-emerald-950 shadow-xs'
+                    : 'text-emerald-100 hover:bg-emerald-800/60'
+                }`}
+              >
+                <History className="h-3.5 w-3.5" />
+                History ({session.matchHistory.length})
+              </button>
+            </nav>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-4 pt-5">
+        {activeTab === 'courts' && (
+          <div className="space-y-4">
+            {/* Mobile Court Flow Switcher */}
+            <div className="flex items-center justify-between rounded-xl border border-stone-200 bg-white px-3 py-2 sm:hidden">
+              <span className="text-xs font-semibold text-stone-500">
+                Court flow:
+              </span>
+              <div className="inline-flex rounded-lg bg-stone-100 p-0.5 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => onSetCourtFlow('independent')}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    session.courtFlow === 'independent'
+                      ? 'bg-emerald-900 text-lime-200'
+                      : 'text-stone-600'
+                  }`}
+                >
+                  Independent
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSetCourtFlow('synchronized')}
+                  className={`rounded-md px-2.5 py-1 transition ${
+                    session.courtFlow === 'synchronized'
+                      ? 'bg-emerald-900 text-lime-200'
+                      : 'text-stone-600'
+                  }`}
+                >
+                  Rounds
+                </button>
+              </div>
+            </div>
+
+            {/* Action Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {session.courtFlow === 'synchronized' ? (
+                  activeCourtsCount === 0 ? (
+                    <button
+                      type="button"
+                      onClick={onStartNextRound}
+                      disabled={!canFillAtLeastOneCourt}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-4 py-2.5 text-sm font-bold text-lime-200 shadow-xs transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Start Round {session.currentRound + 1}
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900">
+                      <Layers className="h-4 w-4" />
+                      Round {session.currentRound} · {activeCourtsCount} of{' '}
+                      {session.courts.length} courts playing
+                    </span>
+                  )
+                ) : (
+                  openAssignableCourts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onAssignAllOpen}
+                      disabled={!canFillAtLeastOneCourt}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-4 py-2.5 text-sm font-bold text-lime-200 shadow-xs transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Fill Open Courts
+                    </button>
+                  )
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onSetAutoAssignNext(!session.autoAssignNext)}
+                  title="Automatically start the next previewed match when a match finishes"
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    session.autoAssignNext
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                      : 'border-stone-200 bg-white text-stone-500 hover:bg-stone-100'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Auto-next: {session.autoAssignNext ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickAdd((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-bold text-stone-700 transition hover:bg-stone-100"
+                >
+                  <UserPlus className="h-4 w-4 text-emerald-800" />
+                  Add Player
+                </button>
+                <button
+                  type="button"
+                  onClick={onAddCourt}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3.5 py-2 text-xs font-bold text-stone-700 transition hover:bg-stone-100"
+                >
+                  <Plus className="h-4 w-4 text-emerald-800" />
+                  Add Court
+                </button>
+              </div>
+            </div>
+
+            {/* Inline Quick-Add Player Drawer */}
+            {showQuickAdd && (
+              <form
+                onSubmit={handleQuickAddSubmit}
+                className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-emerald-950">
+                    {isFixedDoubles
+                      ? 'Add new pair (or leave 2nd blank for unpaired player)'
+                      : 'Quick add player (joins at equal-rate baseline)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickAdd(false)}
+                    className="rounded-md p-1 text-stone-500 hover:bg-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="text"
+                    value={quickName}
+                    onChange={(e) => setQuickName(e.target.value)}
+                    placeholder={
+                      isFixedDoubles ? 'Player 1 name' : 'New player name'
+                    }
+                    autoFocus
+                    className="min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm focus:border-emerald-700 focus:outline-none"
+                  />
+                  {isFixedDoubles && (
+                    <input
+                      type="text"
+                      value={quickPairB}
+                      onChange={(e) => setQuickPairB(e.target.value)}
+                      placeholder="Partner name (optional)"
+                      className="min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm focus:border-emerald-700 focus:outline-none"
+                    />
+                  )}
+                  <button
+                    type="submit"
+                    disabled={!quickName.trim()}
+                    className="rounded-xl bg-emerald-900 px-4 py-2 text-sm font-bold text-lime-200 hover:bg-emerald-800 disabled:bg-stone-300 disabled:text-stone-500"
+                  >
+                    Add
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Active Courts Grid */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {session.courts.map((court) => {
+                const courtMode = getCourtMode(session, court.id);
+                const required = playersRequiredForMode(courtMode);
+                const waitingForRound =
+                  session.courtFlow === 'synchronized' &&
+                  roundActive &&
+                  court.currentMatch === null &&
+                  court.completedRoundNumber === session.currentRound;
+
+                const canAssignThisCourt = isFixedDoubles
+                  ? availableFixedPairsCount >= 2
+                  : waitingPlayers.length >= required;
+
+                const availableCountLabel = isFixedDoubles
+                  ? `Need 2 available fixed pairs (${availableFixedPairsCount} ready)`
+                  : `Need ${required} available players (${waitingPlayers.length} waiting)`;
+
+                return (
+                  <CourtCard
+                    key={court.id}
+                    session={session}
+                    court={court}
+                    stats={stats}
+                    playerById={playerById}
+                    canRemove={session.courts.length > 1}
+                    isWaitingForRoundEnd={waitingForRound}
+                    canAssign={canAssignThisCourt}
+                    availableCountLabel={availableCountLabel}
+                    onAssign={onAssignCourt}
+                    onReroll={onRerollCourt}
+                    onCancel={onCancelCourt}
+                    onComplete={onCompleteMatch}
+                    onSwapPlayer={onSwapPlayer}
+                    onRename={onRenameCourt}
+                    onRemove={onRemoveCourt}
+                  />
+                );
+              })}
+            </div>
+
+            {/* Upcoming Matches / Rounds Roster Preview */}
+            <UpcomingPreview
+              session={session}
+              playerById={playerById}
+              onReshuffle={onReshuffleUpcoming}
+              onStartCourtNow={onAssignCourt}
+              onStartNextRoundNow={onStartNextRound}
+            />
+
+            {/* Compact Waiting Bench */}
+            <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-stone-900">
+                  Waiting Bench ({waitingPlayers.length})
+                </h2>
+                <span className="text-xs text-stone-500">
+                  Priority order by fewest games &amp; longest rest
+                </span>
+              </div>
+
+              {waitingPlayers.length === 0 ? (
+                <p className="mt-2.5 text-xs text-stone-500">
+                  All active players are currently on court!
+                </p>
+              ) : (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {waitingPlayers.map((player, idx) => {
+                    const st = stats[player.id];
+                    return (
+                      <div
+                        key={player.id}
+                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold ${
+                          idx < playersRequiredForMode(session.mode)
+                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                            : 'border-stone-200 bg-stone-50 text-stone-700'
+                        }`}
+                      >
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white text-[10px] font-black text-stone-500 shadow-2xs">
+                          {idx + 1}
+                        </span>
+                        <span>{player.name}</span>
+                        <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[11px] font-semibold text-stone-500">
+                          {st?.gamesPlayed ?? 0}g
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'players' && (
+          <PlayersPanel
+            session={session}
+            stats={stats}
+            onAddPlayer={onAddPlayer}
+            onAddFixedPair={onAddFixedPair}
+            onPairPlayers={onPairPlayers}
+            onUnpairPlayers={onUnpairPlayers}
+            onToggleStatus={onTogglePlayerStatus}
+            onRemovePlayer={onRemovePlayer}
+          />
+        )}
+
+        {activeTab === 'history' && (
+          <HistoryPanel
+            session={session}
+            playerById={playerById}
+            onUndoLast={onUndoLastMatch}
+            onUpdateMatchResult={onUpdateMatchResult}
+          />
+        )}
+      </main>
+
+      {/* Finish Session Modal */}
+      {showFinishModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/50 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+            <div className="flex items-center gap-2 text-emerald-950">
+              <Trophy className="h-5 w-5 text-amber-500" />
+              <h2 className="text-base font-bold">
+                End Session &amp; View Rankings?
+              </h2>
+            </div>
+
+            {activeCourtsCount > 0 ? (
+              <p className="mt-2 text-sm text-stone-600">
+                {activeCourtsCount} court
+                {activeCourtsCount === 1 ? ' still has' : 's still have'} a
+                match in progress. Finish active matches first to count them, or
+                end now to view final rankings for the{' '}
+                <span className="font-bold text-stone-900">
+                  {session.matchHistory.length} completed{' '}
+                  {session.matchHistory.length === 1 ? 'match' : 'matches'}
+                </span>
+                .
+              </p>
+            ) : (
+              <p className="mt-2 text-sm text-stone-600">
+                No completed matches have been recorded yet. You can still end
+                now to see the summary or go back and finish a match first.
+              </p>
+            )}
+
+            <div className="mt-5 space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFinishModal(false);
+                  onFinishSession();
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-900 px-4 py-2.5 text-sm font-bold text-lime-200 transition hover:bg-emerald-800"
+              >
+                <Trophy className="h-4 w-4" />
+                End Session &amp; Show Winners
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFinishModal(false)}
+                className="w-full rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-sm font-semibold text-stone-600 transition hover:bg-stone-50"
+              >
+                Keep Playing
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

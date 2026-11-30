@@ -1,0 +1,786 @@
+import type {
+  CompletedMatch,
+  CourtFlowMode,
+  FixedPair,
+  MatchScore,
+  MatchWinner,
+  Player,
+  Session,
+  SetupConfig,
+} from '../types';
+import {
+  createActiveMatchFromProposal,
+  getNextMatchStep,
+  hashSeed,
+  makeSeededRng,
+  proposeMatchesForOpenCourts,
+  proposeMatchForCourt,
+  type Rng,
+} from './scheduler';
+import { computeLatecomerOffset, computePlayerStats } from './stats';
+
+export const SESSION_SCHEMA_VERSION = 1;
+
+let idCounter = 0;
+
+export function createId(prefix: string): string {
+  idCounter += 1;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${idCounter}`;
+}
+
+export function deriveWinnerFromScore(
+  score?: MatchScore,
+  explicitWinner?: MatchWinner,
+): MatchWinner | undefined {
+  if (score) {
+    if (score.teamA > score.teamB) return 'teamA';
+    if (score.teamB > score.teamA) return 'teamB';
+    return 'draw';
+  }
+  return explicitWinner;
+}
+
+export function createSession(
+  config: SetupConfig,
+  options?: { now?: number; autoAssign?: boolean; rng?: Rng; seed?: number },
+): Session {
+  const now = options?.now ?? Date.now();
+  const scheduleSeed =
+    options?.seed ?? ((Math.floor(Math.random() * 0x7fffffff) ^ now) >>> 0);
+  const cleanedNames = config.playerNames
+    .map((n) => n.trim())
+    .filter((n) => n.length > 0);
+
+  const players: Player[] = cleanedNames.map((name) => ({
+    id: createId('p'),
+    name,
+    status: 'active',
+    joinedAt: now,
+    schedulingOffset: 0,
+  }));
+
+  const pairs: FixedPair[] = [];
+  if (config.mode === 'doubles' && config.partnerMode === 'fixed') {
+    if (config.pairIndices && config.pairIndices.length > 0) {
+      const used = new Set<number>();
+      for (const [i, j] of config.pairIndices) {
+        if (
+          i !== j &&
+          i >= 0 &&
+          j >= 0 &&
+          i < players.length &&
+          j < players.length &&
+          !used.has(i) &&
+          !used.has(j)
+        ) {
+          used.add(i);
+          used.add(j);
+          pairs.push({
+            id: createId('pair'),
+            playerIds: [players[i].id, players[j].id],
+          });
+        }
+      }
+    } else {
+      for (let i = 0; i + 1 < players.length; i += 2) {
+        pairs.push({
+          id: createId('pair'),
+          playerIds: [players[i].id, players[i + 1].id],
+        });
+      }
+    }
+  }
+
+  const courtNames =
+    config.courtNames.length > 0
+      ? config.courtNames.map((n, idx) => n.trim() || `Court ${idx + 1}`)
+      : ['Court 1'];
+
+  const courts = courtNames.map((name) => ({
+    id: createId('c'),
+    name,
+    currentMatch: null,
+  }));
+
+  const session: Session = {
+    version: SESSION_SCHEMA_VERSION,
+    id: createId('s'),
+    createdAt: now,
+    status: 'active',
+    mode: config.mode,
+    partnerMode: config.partnerMode,
+    courtFlow: config.courtFlow,
+    autoAssignNext: config.autoAssignNext ?? true,
+    scheduleSeed,
+    currentRound: 0,
+    players,
+    pairs,
+    courts,
+    matchHistory: [],
+  };
+
+  if (options?.autoAssign) {
+    if (session.courtFlow === 'synchronized') {
+      return startNextRound(session, { now, rng: options.rng });
+    }
+    return assignAllOpenCourts(session, { now, rng: options.rng });
+  }
+
+  return session;
+}
+
+export function addPlayer(
+  session: Session,
+  name: string,
+  now: number = Date.now(),
+): Session {
+  const trimmed = name.trim();
+  if (!trimmed) return session;
+
+  const offset = computeLatecomerOffset(session);
+  const newPlayer: Player = {
+    id: createId('p'),
+    name: trimmed,
+    status: 'active',
+    joinedAt: now,
+    schedulingOffset: offset,
+  };
+
+  return {
+    ...session,
+    players: [...session.players, newPlayer],
+  };
+}
+
+export function addFixedPair(
+  session: Session,
+  nameA: string,
+  nameB: string,
+  now: number = Date.now(),
+): Session {
+  const trimmedA = nameA.trim();
+  const trimmedB = nameB.trim();
+  if (!trimmedA || !trimmedB) return session;
+
+  const offset = computeLatecomerOffset(session);
+  const playerA: Player = {
+    id: createId('p'),
+    name: trimmedA,
+    status: 'active',
+    joinedAt: now,
+    schedulingOffset: offset,
+  };
+  const playerB: Player = {
+    id: createId('p'),
+    name: trimmedB,
+    status: 'active',
+    joinedAt: now,
+    schedulingOffset: offset,
+  };
+
+  const pair: FixedPair = {
+    id: createId('pair'),
+    playerIds: [playerA.id, playerB.id],
+  };
+
+  return {
+    ...session,
+    players: [...session.players, playerA, playerB],
+    pairs: [...session.pairs, pair],
+  };
+}
+
+export function pairPlayers(
+  session: Session,
+  playerIdA: string,
+  playerIdB: string,
+): Session {
+  if (playerIdA === playerIdB) return session;
+  const stats = computePlayerStats(session);
+  if (stats[playerIdA]?.isOnCourt || stats[playerIdB]?.isOnCourt) {
+    return session;
+  }
+
+  const filteredPairs = session.pairs.filter(
+    (pair) =>
+      !pair.playerIds.includes(playerIdA) &&
+      !pair.playerIds.includes(playerIdB),
+  );
+
+  return {
+    ...session,
+    pairs: [
+      ...filteredPairs,
+      { id: createId('pair'), playerIds: [playerIdA, playerIdB] },
+    ],
+  };
+}
+
+export function unpairPlayers(session: Session, pairId: string): Session {
+  const pair = session.pairs.find((p) => p.id === pairId);
+  if (!pair) return session;
+
+  const stats = computePlayerStats(session);
+  if (
+    stats[pair.playerIds[0]]?.isOnCourt ||
+    stats[pair.playerIds[1]]?.isOnCourt
+  ) {
+    return session;
+  }
+
+  return {
+    ...session,
+    pairs: session.pairs.filter((p) => p.id !== pairId),
+  };
+}
+
+export function togglePlayerStatus(
+  session: Session,
+  playerId: string,
+): Session {
+  const stats = computePlayerStats(session);
+  if (stats[playerId]?.isOnCourt) {
+    return session;
+  }
+
+  return {
+    ...session,
+    players: session.players.map((p) =>
+      p.id === playerId
+        ? { ...p, status: p.status === 'active' ? 'paused' : 'active' }
+        : p,
+    ),
+  };
+}
+
+export function renamePlayer(
+  session: Session,
+  playerId: string,
+  newName: string,
+): Session {
+  const trimmed = newName.trim();
+  if (!trimmed) return session;
+
+  return {
+    ...session,
+    players: session.players.map((p) =>
+      p.id === playerId ? { ...p, name: trimmed } : p,
+    ),
+  };
+}
+
+export function removePlayer(session: Session, playerId: string): Session {
+  const stats = computePlayerStats(session);
+  if (stats[playerId]?.isOnCourt || (stats[playerId]?.gamesPlayed ?? 0) > 0) {
+    return session;
+  }
+
+  return {
+    ...session,
+    players: session.players.filter((p) => p.id !== playerId),
+    pairs: session.pairs.filter((pair) => !pair.playerIds.includes(playerId)),
+  };
+}
+
+export function addCourt(session: Session, customName?: string): Session {
+  const existingNames = new Set(
+    session.courts.map((c) => c.name.toLowerCase()),
+  );
+  let name = customName?.trim() ?? '';
+  if (!name) {
+    let num = session.courts.length + 1;
+    while (existingNames.has(`court ${num}`)) {
+      num += 1;
+    }
+    name = `Court ${num}`;
+  }
+
+  return {
+    ...session,
+    courts: [
+      ...session.courts,
+      {
+        id: createId('c'),
+        name,
+        currentMatch: null,
+      },
+    ],
+  };
+}
+
+export function removeCourt(session: Session, courtId: string): Session {
+  if (session.courts.length <= 1) return session;
+  const target = session.courts.find((c) => c.id === courtId);
+  if (!target || target.currentMatch !== null) return session;
+
+  return {
+    ...session,
+    courts: session.courts.filter((c) => c.id !== courtId),
+  };
+}
+
+export function renameCourt(
+  session: Session,
+  courtId: string,
+  newName: string,
+): Session {
+  const trimmed = newName.trim();
+  if (!trimmed) return session;
+
+  return {
+    ...session,
+    courts: session.courts.map((c) =>
+      c.id === courtId ? { ...c, name: trimmed } : c,
+    ),
+  };
+}
+
+export function setCourtFlow(
+  session: Session,
+  courtFlow: CourtFlowMode,
+): Session {
+  if (session.courtFlow === courtFlow) return session;
+
+  if (courtFlow === 'independent') {
+    return {
+      ...session,
+      courtFlow,
+      courts: session.courts.map((c) => ({
+        ...c,
+        completedRoundNumber: undefined,
+      })),
+    };
+  }
+
+  const hasActiveMatches = session.courts.some((c) => c.currentMatch !== null);
+  const nextRound = hasActiveMatches
+    ? Math.max(1, session.currentRound)
+    : session.currentRound;
+
+  return {
+    ...session,
+    courtFlow,
+    currentRound: nextRound,
+    courts: session.courts.map((c) => ({
+      ...c,
+      completedRoundNumber: undefined,
+      currentMatch: c.currentMatch
+        ? { ...c.currentMatch, roundNumber: nextRound }
+        : null,
+    })),
+  };
+}
+
+export function setAutoAssignNext(
+  session: Session,
+  autoAssignNext: boolean,
+): Session {
+  return {
+    ...session,
+    autoAssignNext,
+  };
+}
+
+export function reshuffleUpcoming(session: Session): Session {
+  return {
+    ...session,
+    scheduleSeed: (session.scheduleSeed + 1) >>> 0,
+  };
+}
+
+export function finishSession(
+  session: Session,
+  now: number = Date.now(),
+): Session {
+  return {
+    ...session,
+    status: 'finished',
+    finishedAt: now,
+    // Clear any unstarted/in-progress matches so rankings cleanly reflect completed matches
+    courts: session.courts.map((c) => ({
+      ...c,
+      currentMatch: null,
+      completedRoundNumber: undefined,
+    })),
+  };
+}
+
+export function reopenSession(session: Session): Session {
+  return {
+    ...session,
+    status: 'active',
+    finishedAt: undefined,
+  };
+}
+
+export function isRoundInProgress(session: Session): boolean {
+  return (
+    session.courtFlow === 'synchronized' &&
+    session.courts.some((c) => c.currentMatch !== null)
+  );
+}
+
+export function assignCourt(
+  session: Session,
+  courtId: string,
+  options?: { now?: number; rng?: Rng },
+): Session {
+  const court = session.courts.find((c) => c.id === courtId);
+  if (!court || court.currentMatch !== null) return session;
+
+  if (
+    session.courtFlow === 'synchronized' &&
+    isRoundInProgress(session) &&
+    court.completedRoundNumber === session.currentRound
+  ) {
+    return session;
+  }
+
+  const now = options?.now ?? Date.now();
+  const step = getNextMatchStep(session);
+  const rng =
+    options?.rng ?? makeSeededRng(hashSeed(session.scheduleSeed, step));
+
+  const proposal = proposeMatchForCourt(session, courtId, { rng });
+  if (!proposal) return session;
+
+  const roundNumber =
+    session.courtFlow === 'synchronized'
+      ? Math.max(1, session.currentRound)
+      : undefined;
+
+  const activeMatch = createActiveMatchFromProposal(
+    proposal,
+    createId('m'),
+    now,
+    roundNumber,
+  );
+
+  return {
+    ...session,
+    currentRound:
+      session.courtFlow === 'synchronized'
+        ? Math.max(1, session.currentRound)
+        : session.currentRound,
+    courts: session.courts.map((c) =>
+      c.id === courtId
+        ? { ...c, currentMatch: activeMatch, completedRoundNumber: undefined }
+        : c,
+    ),
+  };
+}
+
+export function assignAllOpenCourts(
+  session: Session,
+  options?: { now?: number; rng?: Rng },
+): Session {
+  const now = options?.now ?? Date.now();
+  const openCourtIds = session.courts
+    .filter((c) => {
+      if (c.currentMatch !== null) return false;
+      if (
+        session.courtFlow === 'synchronized' &&
+        isRoundInProgress(session) &&
+        c.completedRoundNumber === session.currentRound
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .map((c) => c.id);
+
+  if (openCourtIds.length === 0) return session;
+
+  const step = getNextMatchStep(session);
+  const rng =
+    options?.rng ?? makeSeededRng(hashSeed(session.scheduleSeed, step));
+
+  const proposals = proposeMatchesForOpenCourts(session, openCourtIds, rng);
+  if (proposals.length === 0) return session;
+
+  const proposalByCourt = new Map(proposals.map((p) => [p.courtId, p]));
+  const roundNumber =
+    session.courtFlow === 'synchronized'
+      ? Math.max(1, session.currentRound)
+      : undefined;
+
+  return {
+    ...session,
+    currentRound:
+      session.courtFlow === 'synchronized'
+        ? Math.max(1, session.currentRound)
+        : session.currentRound,
+    courts: session.courts.map((c) => {
+      const prop = proposalByCourt.get(c.id);
+      if (!prop) return c;
+      return {
+        ...c,
+        currentMatch: createActiveMatchFromProposal(
+          prop,
+          createId('m'),
+          now,
+          roundNumber,
+        ),
+        completedRoundNumber: undefined,
+      };
+    }),
+  };
+}
+
+export function startNextRound(
+  session: Session,
+  options?: { now?: number; rng?: Rng },
+): Session {
+  if (session.courts.some((c) => c.currentMatch !== null)) {
+    return session;
+  }
+
+  const now = options?.now ?? Date.now();
+  const nextRound = session.currentRound + 1;
+  const openCourtIds = session.courts.map((c) => c.id);
+  const rng =
+    options?.rng ??
+    makeSeededRng(hashSeed(session.scheduleSeed, nextRound * 997));
+
+  const proposals = proposeMatchesForOpenCourts(session, openCourtIds, rng);
+  if (proposals.length === 0) return session;
+
+  const proposalByCourt = new Map(proposals.map((p) => [p.courtId, p]));
+
+  return {
+    ...session,
+    currentRound: nextRound,
+    courts: session.courts.map((c) => {
+      const prop = proposalByCourt.get(c.id);
+      return {
+        ...c,
+        completedRoundNumber: undefined,
+        currentMatch: prop
+          ? createActiveMatchFromProposal(prop, createId('m'), now, nextRound)
+          : null,
+      };
+    }),
+  };
+}
+
+export function rerollCourt(
+  session: Session,
+  courtId: string,
+  options?: { now?: number; rng?: Rng },
+): Session {
+  const court = session.courts.find((c) => c.id === courtId);
+  if (!court || !court.currentMatch) return session;
+
+  const nextSeed = (session.scheduleSeed + 1) >>> 0;
+  const rng =
+    options?.rng ??
+    makeSeededRng(hashSeed(nextSeed, getNextMatchStep(session)));
+
+  const proposal = proposeMatchForCourt(session, courtId, {
+    rng,
+    rerollCurrent: true,
+  });
+  if (!proposal) return session;
+
+  const now = options?.now ?? Date.now();
+  const newMatch = createActiveMatchFromProposal(
+    proposal,
+    createId('m'),
+    now,
+    court.currentMatch.roundNumber,
+  );
+
+  return {
+    ...session,
+    scheduleSeed: nextSeed,
+    courts: session.courts.map((c) =>
+      c.id === courtId ? { ...c, currentMatch: newMatch } : c,
+    ),
+  };
+}
+
+export function swapPlayerInMatch(
+  session: Session,
+  courtId: string,
+  outPlayerId: string,
+  inPlayerId: string,
+): Session {
+  if (outPlayerId === inPlayerId) return session;
+  const court = session.courts.find((c) => c.id === courtId);
+  if (!court || !court.currentMatch) return session;
+
+  const match = court.currentMatch;
+  const inMatchIds = [...match.teamA, ...match.teamB];
+  if (!inMatchIds.includes(outPlayerId)) return session;
+
+  const stats = computePlayerStats(session);
+  const incomingPlayer = session.players.find((p) => p.id === inPlayerId);
+  if (!incomingPlayer || incomingPlayer.status !== 'active') return session;
+
+  if (inMatchIds.includes(inPlayerId)) {
+    const swapInSide = (side: string[]) =>
+      side.map((id) => {
+        if (id === outPlayerId) return inPlayerId;
+        if (id === inPlayerId) return outPlayerId;
+        return id;
+      });
+
+    return {
+      ...session,
+      courts: session.courts.map((c) =>
+        c.id === courtId && c.currentMatch
+          ? {
+              ...c,
+              currentMatch: {
+                ...c.currentMatch,
+                teamA: swapInSide(c.currentMatch.teamA),
+                teamB: swapInSide(c.currentMatch.teamB),
+              },
+            }
+          : c,
+      ),
+    };
+  }
+
+  if (stats[inPlayerId]?.isOnCourt) return session;
+
+  const replaceInSide = (side: string[]) =>
+    side.map((id) => (id === outPlayerId ? inPlayerId : id));
+
+  return {
+    ...session,
+    courts: session.courts.map((c) =>
+      c.id === courtId && c.currentMatch
+        ? {
+            ...c,
+            currentMatch: {
+              ...c.currentMatch,
+              teamA: replaceInSide(c.currentMatch.teamA),
+              teamB: replaceInSide(c.currentMatch.teamB),
+            },
+          }
+        : c,
+    ),
+  };
+}
+
+export function cancelCourtMatch(session: Session, courtId: string): Session {
+  return {
+    ...session,
+    courts: session.courts.map((c) =>
+      c.id === courtId ? { ...c, currentMatch: null } : c,
+    ),
+  };
+}
+
+export function completeMatch(
+  session: Session,
+  courtId: string,
+  result?: {
+    score?: MatchScore;
+    winner?: MatchWinner;
+    now?: number;
+    skipAutoAssign?: boolean;
+    rng?: Rng;
+  },
+): Session {
+  const court = session.courts.find((c) => c.id === courtId);
+  if (!court || !court.currentMatch) return session;
+
+  const now = result?.now ?? Date.now();
+  const match = court.currentMatch;
+  const maxSeq = session.matchHistory.reduce(
+    (max, item) => Math.max(max, item.sequence),
+    0,
+  );
+
+  const completed: CompletedMatch = {
+    id: match.id,
+    sequence: maxSeq + 1,
+    courtId: court.id,
+    courtName: court.name,
+    mode: match.mode,
+    teamA: [...match.teamA],
+    teamB: [...match.teamB],
+    score: result?.score,
+    winner: deriveWinnerFromScore(result?.score, result?.winner),
+    startedAt: match.startedAt,
+    completedAt: now,
+    roundNumber: match.roundNumber,
+  };
+
+  let nextSession: Session = {
+    ...session,
+    courts: session.courts.map((c) =>
+      c.id === courtId
+        ? {
+            ...c,
+            currentMatch: null,
+            completedRoundNumber:
+              session.courtFlow === 'synchronized'
+                ? (match.roundNumber ?? session.currentRound)
+                : undefined,
+          }
+        : c,
+    ),
+    matchHistory: [...session.matchHistory, completed],
+  };
+
+  if (nextSession.autoAssignNext && !result?.skipAutoAssign) {
+    if (nextSession.courtFlow === 'independent') {
+      nextSession = assignCourt(nextSession, courtId, {
+        now,
+        rng: result?.rng,
+      });
+    } else if (
+      nextSession.courtFlow === 'synchronized' &&
+      nextSession.courts.every((c) => c.currentMatch === null)
+    ) {
+      nextSession = startNextRound(nextSession, {
+        now,
+        rng: result?.rng,
+      });
+    }
+  }
+
+  return nextSession;
+}
+
+export function undoLastMatch(session: Session): Session {
+  if (session.matchHistory.length === 0) return session;
+  const last = session.matchHistory[session.matchHistory.length - 1];
+
+  return {
+    ...session,
+    matchHistory: session.matchHistory.slice(0, -1),
+    courts: session.courts.map((c) =>
+      c.id === last.courtId &&
+      c.currentMatch === null &&
+      c.completedRoundNumber === last.roundNumber
+        ? { ...c, completedRoundNumber: undefined }
+        : c,
+    ),
+  };
+}
+
+export function updateMatchResult(
+  session: Session,
+  matchId: string,
+  result: { score?: MatchScore; winner?: MatchWinner },
+): Session {
+  return {
+    ...session,
+    matchHistory: session.matchHistory.map((m) =>
+      m.id === matchId
+        ? {
+            ...m,
+            score: result.score,
+            winner: deriveWinnerFromScore(result.score, result.winner),
+          }
+        : m,
+    ),
+  };
+}
