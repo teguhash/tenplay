@@ -26,6 +26,7 @@ import { CourtCard } from './CourtCard';
 import { UpcomingPreview } from './UpcomingPreview';
 import { PlayersPanel } from './PlayersPanel';
 import { HistoryPanel } from './HistoryPanel';
+import { TenplayLogo } from './TenplayLogo';
 
 type ActiveTab = 'courts' | 'players' | 'history';
 
@@ -211,9 +212,7 @@ export function SessionView({
         <div className="mx-auto max-w-5xl px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-lime-300 text-lg text-emerald-950">
-                🎾
-              </div>
+              <TenplayLogo className="h-9 w-9 shrink-0 rounded-xl ring-1 ring-emerald-700/70" />
               <div className="min-w-0">
                 <h1 className="truncate text-base font-bold leading-tight">
                   Tenplay

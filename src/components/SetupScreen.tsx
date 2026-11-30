@@ -21,6 +21,7 @@ import type {
   SetupConfig,
 } from '../types';
 import { PastSessionsList } from './PastSessionsList';
+import { TenplayLogo } from './TenplayLogo';
 
 interface SetupScreenProps {
   initialPlayers?: string[];
@@ -151,9 +152,7 @@ export function SetupScreen({
       <header className="bg-emerald-950 text-white shadow-sm">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-5">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-lime-300 text-xl font-black text-emerald-950 shadow-sm">
-              🎾
-            </div>
+            <TenplayLogo className="h-11 w-11 shrink-0 rounded-2xl ring-1 ring-emerald-700/70 shadow-sm" />
             <div>
               <h1 className="text-xl font-bold tracking-tight">Tenplay</h1>
               <p className="text-xs text-emerald-200">

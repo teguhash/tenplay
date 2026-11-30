@@ -1,5 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <circle cx="32" cy="32" r="29" fill="#bef264" stroke="#14532d" stroke-width="4" />
-  <path d="M14 14 C 26 24, 26 40, 14 50" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" />
-  <path d="M50 14 C 38 24, 38 40, 50 50" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Tenplay logo">
+  <defs>
+    <clipPath id="tenplay-ball-clip">
+      <circle cx="50" cy="50" r="22.5" />
+    </clipPath>
+    <path
+      id="tenplay-rot-arrow"
+      d="M 35.4 82.8 A 36.2 36.2 0 0 1 48.2 13.8 L 48.2 7.8 L 62.2 18.8 L 48.2 29.8 L 48.2 23.8 A 26.2 26.2 0 0 0 39.4 73.9 Z"
+    />
+  </defs>
+
+  <!-- Deep emerald rounded square badge -->
+  <rect width="100" height="100" rx="23" fill="#052e16" />
+
+  <!-- Centered tennis ball with negative-space seams -->
+  <g clip-path="url(#tenplay-ball-clip)">
+    <circle cx="50" cy="50" r="22.5" fill="#bef264" />
+    <circle cx="19" cy="50" r="19.5" fill="none" stroke="#052e16" stroke-width="4" />
+    <circle cx="81" cy="50" r="19.5" fill="none" stroke="#052e16" stroke-width="4" />
+  </g>
+
+  <!-- Symmetrical rotation arrows with dark emerald cutout border -->
+  <use
+    href="#tenplay-rot-arrow"
+    fill="#bef264"
+    stroke="#052e16"
+    stroke-width="3.6"
+    stroke-linejoin="round"
+    paint-order="stroke"
+  />
+  <use
+    href="#tenplay-rot-arrow"
+    transform="rotate(180 50 50)"
+    fill="#ffffff"
+    stroke="#052e16"
+    stroke-width="3.6"
+    stroke-linejoin="round"
+    paint-order="stroke"
+  />
 </svg>
