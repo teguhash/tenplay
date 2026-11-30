@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Download,
+  FileJson,
   Medal,
   RotateCcw,
   Scale,
@@ -21,8 +23,11 @@ import { HistoryPanel } from './HistoryPanel';
 
 interface SessionResultsViewProps {
   session: Session;
-  onReopenSession: () => void;
+  isArchivedView?: boolean;
+  onBackOrResume: () => void;
   onNewSession: (keepPlayers: boolean) => void;
+  onExportJson: () => void;
+  onOpenTransfer: (tab?: 'transfer' | 'past') => void;
   onUndoLastMatch: () => void;
   onUpdateMatchResult: (
     matchId: string,
@@ -40,8 +45,11 @@ function formatSessionDuration(startMs: number, endMs: number): string {
 
 export function SessionResultsView({
   session,
-  onReopenSession,
+  isArchivedView = false,
+  onBackOrResume,
   onNewSession,
+  onExportJson,
+  onOpenTransfer,
   onUndoLastMatch,
   onUpdateMatchResult,
 }: SessionResultsViewProps) {
@@ -110,7 +118,7 @@ export function SessionResultsView({
               </div>
               <div>
                 <h1 className="text-xl font-extrabold tracking-tight">
-                  Session Final Results
+                  {isArchivedView ? 'Past Session Results' : 'Session Final Results'}
                 </h1>
                 <p className="text-xs text-emerald-200">
                   {modeLabel} · {session.matchHistory.length} match
@@ -123,11 +131,29 @@ export function SessionResultsView({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={onReopenSession}
+                onClick={onBackOrResume}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3.5 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                Resume Play
+                {isArchivedView ? 'Back' : 'Resume Play'}
+              </button>
+              <button
+                type="button"
+                onClick={onExportJson}
+                title="Download this session as JSON"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
+              >
+                <Download className="h-3.5 w-3.5 text-lime-300" />
+                <span className="hidden sm:inline">Export JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenTransfer('past')}
+                title="Import, export, or browse past sessions"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
+              >
+                <FileJson className="h-3.5 w-3.5 text-lime-300" />
+                <span className="hidden sm:inline">Sessions</span>
               </button>
               <button
                 type="button"

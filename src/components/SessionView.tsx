@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  FileJson,
   Flag,
   History,
   Layers,
@@ -58,6 +59,7 @@ interface SessionViewProps {
     result: { score?: MatchScore; winner?: MatchWinner },
   ) => void;
   onFinishSession: () => void;
+  onOpenTransfer: (tab?: 'transfer' | 'past') => void;
 }
 
 export function SessionView({
@@ -84,6 +86,7 @@ export function SessionView({
   onUndoLastMatch,
   onUpdateMatchResult,
   onFinishSession,
+  onOpenTransfer,
 }: SessionViewProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>('courts');
   const [showFinishModal, setShowFinishModal] = useState(false);
@@ -252,6 +255,16 @@ export function SessionView({
                   Rounds
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={() => onOpenTransfer('transfer')}
+                title="Import, export, or browse past sessions"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
+              >
+                <FileJson className="h-3.5 w-3.5 text-lime-300" />
+                <span className="hidden md:inline">Sessions</span>
+              </button>
 
               <button
                 type="button"

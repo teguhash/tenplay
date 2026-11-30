@@ -1,6 +1,8 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeftRight,
+  FileJson,
+  History,
   Layers,
   Minus,
   Play,
@@ -15,15 +17,30 @@ import type {
   CourtFlowMode,
   MatchMode,
   PartnerMode,
+  Session,
   SetupConfig,
 } from '../types';
+import { PastSessionsList } from './PastSessionsList';
 
 interface SetupScreenProps {
   initialPlayers?: string[];
+  archive: Session[];
   onStart: (config: SetupConfig) => void;
+  onOpenTransfer: (tab?: 'transfer' | 'past') => void;
+  onViewArchivedSession: (session: Session) => void;
+  onExportArchivedSession: (session: Session) => void;
+  onDeleteArchivedSession: (sessionId: string) => void;
 }
 
-export function SetupScreen({ initialPlayers = [], onStart }: SetupScreenProps) {
+export function SetupScreen({
+  initialPlayers = [],
+  archive,
+  onStart,
+  onOpenTransfer,
+  onViewArchivedSession,
+  onExportArchivedSession,
+  onDeleteArchivedSession,
+}: SetupScreenProps) {
   const [mode, setMode] = useState<MatchMode>('doubles');
   const [partnerMode, setPartnerMode] = useState<PartnerMode>('random');
   const [courtFlow, setCourtFlow] = useState<CourtFlowMode>('independent');
@@ -31,6 +48,12 @@ export function SetupScreen({ initialPlayers = [], onStart }: SetupScreenProps) 
   const [playerNames, setPlayerNames] = useState<string[]>(initialPlayers);
   const [playerInput, setPlayerInput] = useState('');
   const [selectedSwapIdx, setSelectedSwapIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (initialPlayers.length > 0) {
+      setPlayerNames(initialPlayers);
+    }
+  }, [initialPlayers]);
 
   const minPlayers = mode === 'doubles' ? 4 : 2;
   const isFixedDoubles = mode === 'doubles' && partnerMode === 'fixed';
@@ -138,6 +161,15 @@ export function SetupScreen({ initialPlayers = [], onStart }: SetupScreenProps) 
               </p>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => onOpenTransfer('transfer')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
+          >
+            <FileJson className="h-3.5 w-3.5 text-lime-300" />
+            Import / Backup
+          </button>
         </div>
       </header>
 
@@ -478,6 +510,35 @@ export function SetupScreen({ initialPlayers = [], onStart }: SetupScreenProps) 
           <Play className="h-5 w-5 fill-current" />
           Start Tennis Session
         </button>
+
+        {/* Past Sessions Archive */}
+        {archive.length > 0 && (
+          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-1.5 text-sm font-bold text-stone-900">
+                <History className="h-4 w-4 text-emerald-800" />
+                Past Sessions ({archive.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => onOpenTransfer('transfer')}
+                className="text-xs font-semibold text-emerald-800 hover:underline"
+              >
+                Export All / Import
+              </button>
+            </div>
+            <PastSessionsList
+              sessions={archive}
+              onViewSession={onViewArchivedSession}
+              onReusePlayers={(names) => {
+                setPlayerNames(names);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              onExportSession={onExportArchivedSession}
+              onDeleteSession={onDeleteArchivedSession}
+            />
+          </section>
+        )}
       </main>
     </div>
   );

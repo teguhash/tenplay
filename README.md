@@ -12,7 +12,9 @@ A lightweight, courtside-friendly web app for organizing casual tennis sessions�
 - **Mid-Session Additions** — Add new players (or fixed pairs) and extra courts anytime during play. Latecomers automatically receive an equal-rate scheduling baseline so they enter rotation smoothly without starving other players.
 - **Flexible Court Flow** — Choose between **Independent Courts** (assign next match as soon as a court finishes) or **Synchronized Rounds** (wait for all courts to finish before starting the next round), switchable anytime.
 - **Optional Scoring & Controls** — Finish matches with one tap or log optional scores/winners, reroll matchups, tap any player to swap, pause/resume players, undo the last match, and copy a group-chat summary.
-- **Auto-Saved Locally** — Session state persists in `localStorage` across page refreshes.
+- **Upcoming Roster Preview & Auto-Next** — Preview the next 4 upcoming matches (or next 3 rounds) deterministically, reshuffle future pairings, and auto-load the next match as soon as a court finishes.
+- **Final Rankings & Past Session History** — End a session to view podium winners, tie-aware standings (W–L, Win %, Point Diff), and automatically archive past sessions locally so you can revisit results or reuse rosters.
+- **Import / Export & Transfer Links** — Export individual sessions or full backups as `.json`, share a session to another device via a transfer link, or import/merge backups anytime.
 
 ## Local Development
 
