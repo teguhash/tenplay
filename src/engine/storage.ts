@@ -46,6 +46,10 @@ export function normalizeSession(raw: unknown): Session | null {
   return {
     ...(parsed as Session),
     version: SESSION_SCHEMA_VERSION,
+    name:
+      typeof parsed.name === 'string' && parsed.name.trim()
+        ? parsed.name.trim()
+        : undefined,
     createdAt:
       typeof parsed.createdAt === 'number' ? parsed.createdAt : Date.now(),
     status: parsed.status === 'finished' ? 'finished' : 'active',

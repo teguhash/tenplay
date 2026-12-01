@@ -113,6 +113,7 @@ export interface Court {
 export interface Session {
   version: number;
   id: string;
+  name?: string;
   createdAt: number;
   status: SessionStatus;
   finishedAt?: number;
@@ -192,6 +193,7 @@ export interface UpcomingRoundPreview {
 }
 
 export interface SetupConfig {
+  name?: string;
   mode: MatchMode;
   partnerMode: PartnerMode;
   courtFlow: CourtFlowMode;

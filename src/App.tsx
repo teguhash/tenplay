@@ -17,6 +17,7 @@ import {
   removeCourt,
   removePlayer,
   renameCourt,
+  renameSession,
   reopenSession,
   rerollCourt,
   reshuffleUpcoming,
@@ -272,6 +273,7 @@ export function App() {
       formatExportFilename(
         'tenplay-session',
         target.finishedAt ?? target.createdAt,
+        target.name,
       ),
       serializeSessionExport(target),
     );
@@ -466,6 +468,9 @@ export function App() {
         onUndoLastMatch={handleUndoCurrentLastMatch}
         onUpdateMatchResult={handleUpdateCurrentMatchResult}
         onFinishSession={handleFinishSession}
+        onRenameSession={(newName) =>
+          setSession((s) => (s ? renameSession(s, newName) : s))
+        }
         onOpenTransfer={openTransferModal}
       />
     );

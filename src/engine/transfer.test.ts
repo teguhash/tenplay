@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { completeMatch, createSession, finishSession } from './session';
+import {
+  completeMatch,
+  createSession,
+  finishSession,
+  renameSession,
+} from './session';
+import { formatSessionSummary } from './export';
 import {
   mergeArchivedSessions,
   removeArchivedSession,
@@ -9,6 +15,7 @@ import {
   buildSessionShareUrl,
   decodeSessionFromShareHash,
   encodeSessionToShareHash,
+  formatExportFilename,
   parseImportJson,
   serializeBackupExport,
   serializeSessionExport,
@@ -163,5 +170,31 @@ describe('Tenplay past sessions archive & import/export', () => {
     ]);
     expect(decoded?.courts[0].name).toBe('Court 🎾');
     expect(decoded?.matchHistory[0].score).toEqual({ teamA: 7, teamB: 5 });
+  });
+
+  it('preserves optional session names across creation, rename, summary export, and filenames', () => {
+    let session = createSession({
+      name: '  Sunday Morning Club  ',
+      mode: 'singles',
+      partnerMode: 'random',
+      courtFlow: 'independent',
+      courtNames: ['Court 1'],
+      playerNames: ['Alice', 'Bob'],
+    });
+    expect(session.name).toBe('Sunday Morning Club');
+    expect(formatSessionSummary(session)).toContain('Sunday Morning Club');
+    expect(
+      formatExportFilename(
+        'tenplay-session',
+        Date.UTC(2026, 11, 1),
+        session.name,
+      ),
+    ).toBe('tenplay-session-sunday-morning-club-2026-12-01.json');
+
+    session = renameSession(session, 'Tuesday Night Tennis');
+    expect(session.name).toBe('Tuesday Night Tennis');
+
+    const cleared = renameSession(session, '   ');
+    expect(cleared.name).toBeUndefined();
   });
 });

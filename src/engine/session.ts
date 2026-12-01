@@ -110,9 +110,11 @@ export function createSession(
     currentMatch: null,
   }));
 
+  const trimmedSessionName = config.name?.trim();
   const session: Session = {
     version: SESSION_SCHEMA_VERSION,
     id: createId('s'),
+    ...(trimmedSessionName ? { name: trimmedSessionName } : {}),
     createdAt: now,
     status: 'active',
     mode: config.mode,
@@ -376,6 +378,14 @@ export function setCourtFlow(
         ? { ...c.currentMatch, roundNumber: nextRound }
         : null,
     })),
+  };
+}
+
+export function renameSession(session: Session, newName: string): Session {
+  const trimmed = newName.trim();
+  return {
+    ...session,
+    name: trimmed || undefined,
   };
 }
 

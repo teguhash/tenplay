@@ -71,7 +71,14 @@ export function DataTransferModal({
   const handleDownloadCurrent = () => {
     if (!currentSession) return;
     const json = serializeSessionExport(currentSession);
-    triggerJsonDownload(formatExportFilename('tenplay-session'), json);
+    triggerJsonDownload(
+      formatExportFilename(
+        'tenplay-session',
+        currentSession.finishedAt ?? currentSession.createdAt,
+        currentSession.name,
+      ),
+      json,
+    );
     setStatusMsg('Downloaded current session JSON.');
     setErrorMsg(null);
   };
@@ -146,7 +153,11 @@ export function DataTransferModal({
 
   const handleExportSingleArchived = (s: Session) => {
     triggerJsonDownload(
-      formatExportFilename('tenplay-session', s.finishedAt ?? s.createdAt),
+      formatExportFilename(
+        'tenplay-session',
+        s.finishedAt ?? s.createdAt,
+        s.name,
+      ),
       serializeSessionExport(s),
     );
   };
@@ -232,11 +243,21 @@ export function DataTransferModal({
                       Ready to Import Session
                     </div>
                     <div className="mt-1.5 text-base font-extrabold text-emerald-950">
-                      {activePayload.session.mode === 'singles'
-                        ? 'Singles'
-                        : `Doubles (${activePayload.session.partnerMode === 'fixed' ? 'Fixed Pairs' : 'Random Partners'})`}
+                      {activePayload.session.name
+                        ? activePayload.session.name
+                        : activePayload.session.mode === 'singles'
+                          ? 'Singles'
+                          : `Doubles (${activePayload.session.partnerMode === 'fixed' ? 'Fixed Pairs' : 'Random Partners'})`}
                     </div>
                     <div className="mt-1 text-xs text-stone-600">
+                      {activePayload.session.name && (
+                        <span>
+                          {activePayload.session.mode === 'singles'
+                            ? 'Singles'
+                            : `Doubles (${activePayload.session.partnerMode === 'fixed' ? 'Fixed Pairs' : 'Random Partners'})`}{' '}
+                          ·{' '}
+                        </span>
+                      )}
                       {activePayload.session.players.length} players ·{' '}
                       {activePayload.session.courts.length} court
                       {activePayload.session.courts.length === 1 ? '' : 's'} ·{' '}

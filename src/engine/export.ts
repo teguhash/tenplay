@@ -21,8 +21,12 @@ export function formatSessionSummary(session: Session): string {
       ? 'Singles'
       : `Doubles (${session.partnerMode === 'fixed' ? 'Fixed Partners' : 'Randomized Partners'})`;
 
+  const title = session.name
+    ? `🎾 ${session.name} (${session.status === 'finished' ? 'Final Results' : 'Tenplay'})`
+    : `🎾 Tenplay ${session.status === 'finished' ? 'Final Results' : 'Session Summary'}`;
+
   const lines: string[] = [
-    `🎾 Tenplay ${session.status === 'finished' ? 'Final Results' : 'Session Summary'}`,
+    title,
     `Mode: ${modeLabel} · ${session.courts.length} Court${session.courts.length === 1 ? '' : 's'} · ${session.matchHistory.length} Matches`,
     '',
     isFixedDoubles ? 'Pair Rankings:' : 'Rankings:',

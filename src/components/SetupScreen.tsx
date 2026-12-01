@@ -43,6 +43,7 @@ export function SetupScreen({
   onExportArchivedSession,
   onDeleteArchivedSession,
 }: SetupScreenProps) {
+  const [sessionName, setSessionName] = useState('');
   const [mode, setMode] = useState<MatchMode>('doubles');
   const [partnerMode, setPartnerMode] = useState<PartnerMode>('random');
   const [courtFlow, setCourtFlow] = useState<CourtFlowMode>('independent');
@@ -129,6 +130,7 @@ export function SetupScreen({
       }
     }
     onStart({
+      name: sessionName.trim() || undefined,
       mode,
       partnerMode,
       courtFlow,
@@ -168,6 +170,28 @@ export function SetupScreen({
       </header>
 
       <main className="mx-auto max-w-3xl space-y-5 px-4 pt-6">
+        {/* Session Name (Optional) */}
+        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="session-name-input"
+              className="text-sm font-semibold uppercase tracking-wider text-stone-500"
+            >
+              Session Name
+            </label>
+            <span className="text-xs font-medium text-stone-400">Optional</span>
+          </div>
+          <input
+            id="session-name-input"
+            type="text"
+            value={sessionName}
+            onChange={(e) => setSessionName(e.target.value)}
+            placeholder="e.g. Sunday Morning Club, Tuesday Doubles"
+            maxLength={80}
+            className="mt-2.5 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm font-medium text-stone-900 placeholder:text-stone-400 focus:border-emerald-700 focus:outline-none"
+          />
+        </section>
+
         {/* Match Format */}
         <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-stone-500">

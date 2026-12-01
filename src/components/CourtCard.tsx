@@ -20,7 +20,6 @@ import type {
   LiveMatchScore,
   MatchScore,
   MatchWinner,
-  PartialPoints,
   Player,
   PlayerStats,
   Session,
@@ -61,8 +60,6 @@ interface CourtCardProps {
     courtId: string,
     result?: {
       score?: MatchScore;
-      partialPoints?: PartialPoints;
-      unfinished?: boolean;
       winner?: MatchWinner;
     },
   ) => void;
@@ -102,7 +99,6 @@ export function CourtCard({
   const [showDirectScoreEditor, setShowDirectScoreEditor] = useState(false);
   const [scoreA, setScoreA] = useState<string>('');
   const [scoreB, setScoreB] = useState<string>('');
-  const [keepPartialPoints, setKeepPartialPoints] = useState(true);
   const [pickedWinner, setPickedWinner] = useState<MatchWinner | undefined>(
     undefined,
   );
@@ -129,7 +125,6 @@ export function CourtCard({
     setShowDirectScoreEditor(false);
     setScoreA('');
     setScoreB('');
-    setKeepPartialPoints(true);
     setPickedWinner(undefined);
     setSwappingPlayerId(null);
   }, [match?.id]);
@@ -154,11 +149,9 @@ export function CourtCard({
     if (hasLiveScore) {
       setScoreA(String(liveScore.gamesA));
       setScoreB(String(liveScore.gamesB));
-      setKeepPartialPoints(hasMidGamePts);
     } else {
       setScoreA('');
       setScoreB('');
-      setKeepPartialPoints(false);
     }
     setPickedWinner(undefined);
     setIsFinishing(true);
@@ -166,24 +159,12 @@ export function CourtCard({
 
   const handleSaveCompletion = () => {
     const hasScore = scoreA.trim() !== '' && scoreB.trim() !== '';
-    const partialPoints: PartialPoints | undefined =
-      hasMidGamePts && keepPartialPoints
-        ? { teamA: liveScore.pointsA, teamB: liveScore.pointsB }
-        : undefined;
 
     if (hasScore) {
       const a = Math.max(0, Number.parseInt(scoreA, 10) || 0);
       const b = Math.max(0, Number.parseInt(scoreB, 10) || 0);
       onComplete(court.id, {
         score: { teamA: a, teamB: b },
-        partialPoints,
-        unfinished: Boolean(partialPoints),
-      });
-    } else if (partialPoints) {
-      onComplete(court.id, {
-        score: { teamA: 0, teamB: 0 },
-        partialPoints,
-        unfinished: true,
       });
     } else if (pickedWinner) {
       onComplete(court.id, { winner: pickedWinner });
@@ -343,13 +324,88 @@ export function CourtCard({
               </div>
             </div>
 
-            {/* Live Tennis Scoreboard (0, 15, 30, 40, AD & Temporary Games) */}
+            {/* Live Game & Point Scoreboard */}
             {!isFinishing && (
-              <div className="rounded-xl border border-stone-200 bg-stone-50/90 p-3">
+              <div className="space-y-2.5 rounded-xl border border-stone-200 bg-stone-50/90 p-3">
+                {/* Direct Game Score Tracking (0–0, 1–0, 1–2, etc.) */}
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-stone-200 bg-white px-2.5 py-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateLiveScore(court.id, (sc) =>
+                          adjustLiveGames(sc, 'teamA', -1),
+                        )
+                      }
+                      disabled={liveScore.gamesA <= 0}
+                      aria-label="Decrease Team A games"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-stone-200 bg-stone-50 text-stone-700 transition hover:bg-stone-100 disabled:opacity-35"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateLiveScore(court.id, (sc) =>
+                          adjustLiveGames(sc, 'teamA', 1),
+                        )
+                      }
+                      aria-label="Increase Team A games"
+                      className="flex h-8 items-center gap-1 rounded-lg bg-emerald-900 px-2.5 text-xs font-extrabold text-lime-200 transition hover:bg-emerald-800 active:scale-[0.98]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Game</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col items-center">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                      Games
+                    </span>
+                    <span className="font-mono text-lg font-black leading-tight text-stone-900">
+                      <span className="text-emerald-900">
+                        {liveScore.gamesA}
+                      </span>
+                      <span className="mx-1.5 text-stone-300">–</span>
+                      <span className="text-sky-900">{liveScore.gamesB}</span>
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateLiveScore(court.id, (sc) =>
+                          adjustLiveGames(sc, 'teamB', 1),
+                        )
+                      }
+                      aria-label="Increase Team B games"
+                      className="flex h-8 items-center gap-1 rounded-lg bg-sky-900 px-2.5 text-xs font-extrabold text-sky-100 transition hover:bg-sky-800 active:scale-[0.98]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Game</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateLiveScore(court.id, (sc) =>
+                          adjustLiveGames(sc, 'teamB', -1),
+                        )
+                      }
+                      disabled={liveScore.gamesB <= 0}
+                      aria-label="Decrease Team B games"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-stone-200 bg-stone-50 text-stone-700 transition hover:bg-stone-100 disabled:opacity-35"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Current Game Points (0, 15, 30, 40, AD) */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-md bg-emerald-950 px-2 py-0.5 font-mono text-xs font-black text-lime-300">
-                      {liveScore.gamesA} – {liveScore.gamesB}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
+                      Pts:
                     </span>
                     <span className="font-mono text-xs font-extrabold text-stone-800">
                       {formatLivePointLabel(liveScore)}
@@ -378,7 +434,7 @@ export function CourtCard({
                         onClick={() =>
                           onUpdateLiveScore(court.id, undoLiveScore)
                         }
-                        title="Undo last point"
+                        title="Undo last score change"
                         className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-bold text-stone-600 hover:bg-stone-100"
                       >
                         <RotateCcw className="h-3 w-3" />
@@ -389,7 +445,7 @@ export function CourtCard({
                     <button
                       type="button"
                       onClick={() => setShowDirectScoreEditor((v) => !v)}
-                      title="Set points (0/15/30/40/AD) or games directly"
+                      title="Set points (0/15/30/40/AD) directly"
                       className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
                         showDirectScoreEditor
                           ? 'border-emerald-700 bg-emerald-900 text-lime-200'
@@ -397,13 +453,13 @@ export function CourtCard({
                       }`}
                     >
                       <SlidersHorizontal className="h-3 w-3" />
-                      Set
+                      Set Pts
                     </button>
                   </div>
                 </div>
 
                 {/* Quick +1 Point Tap Buttons */}
-                <div className="mt-2.5 grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() =>
@@ -435,71 +491,33 @@ export function CourtCard({
                   </button>
                 </div>
 
-                {/* Direct Point & Game Editor */}
+                {/* Direct Point Selector */}
                 {showDirectScoreEditor && (
-                  <div className="mt-3 space-y-2.5 border-t border-stone-200 pt-3">
+                  <div className="space-y-2 border-t border-stone-200 pt-2.5">
                     {(
                       [
                         {
                           side: 'teamA' as const,
-                          label: 'Team A',
-                          games: liveScore.gamesA,
+                          label: 'Team A Points',
                           pts: liveScore.pointsA,
                           activeCls: 'bg-emerald-900 text-lime-200 border-emerald-900',
                           labelCls: 'text-emerald-900',
                         },
                         {
                           side: 'teamB' as const,
-                          label: 'Team B',
-                          games: liveScore.gamesB,
+                          label: 'Team B Points',
                           pts: liveScore.pointsB,
                           activeCls: 'bg-sky-900 text-sky-100 border-sky-900',
                           labelCls: 'text-sky-900',
                         },
                       ] as const
-                    ).map(({ side, label, games, pts, activeCls, labelCls }) => (
-                      <div key={side} className="space-y-1.5">
-                        <div className="flex items-center justify-between">
-                          <span
-                            className={`text-[11px] font-bold uppercase tracking-wider ${labelCls}`}
-                          >
-                            {label}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[11px] font-semibold text-stone-500">
-                              Games:
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateLiveScore(court.id, (sc) =>
-                                  adjustLiveGames(sc, side, -1),
-                                )
-                              }
-                              disabled={games <= 0}
-                              aria-label={`Decrease ${label} games`}
-                              className="flex h-6 w-6 items-center justify-center rounded-md border border-stone-200 bg-white text-stone-700 hover:bg-stone-100 disabled:opacity-35"
-                            >
-                              <Minus className="h-3 w-3" />
-                            </button>
-                            <span className="w-5 text-center font-mono text-xs font-black text-stone-900">
-                              {games}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateLiveScore(court.id, (sc) =>
-                                  adjustLiveGames(sc, side, 1),
-                                )
-                              }
-                              aria-label={`Increase ${label} games`}
-                              className="flex h-6 w-6 items-center justify-center rounded-md border border-stone-200 bg-white text-stone-700 hover:bg-stone-100"
-                            >
-                              <Plus className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </div>
-
+                    ).map(({ side, label, pts, activeCls, labelCls }) => (
+                      <div key={side} className="space-y-1">
+                        <span
+                          className={`block text-[11px] font-bold uppercase tracking-wider ${labelCls}`}
+                        >
+                          {label}
+                        </span>
                         <div className="grid grid-cols-5 gap-1">
                           {TENNIS_POINTS.map((pt) => (
                             <button
@@ -695,22 +713,6 @@ export function CourtCard({
                   </div>
                 </div>
 
-                {/* Preserve mid-game points if finishing early */}
-                {hasMidGamePts && (
-                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs font-semibold text-amber-950">
-                    <input
-                      type="checkbox"
-                      checked={keepPartialPoints}
-                      onChange={(e) => setKeepPartialPoints(e.target.checked)}
-                      className="h-4 w-4 rounded accent-emerald-800"
-                    />
-                    <span>
-                      Keep temporary mid-game points ({liveScore.pointsA}–
-                      {liveScore.pointsB})
-                    </span>
-                  </label>
-                )}
-
                 {/* Common Casual Tennis Score Presets */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-medium text-stone-500">
@@ -729,7 +731,6 @@ export function CourtCard({
                       onClick={() => {
                         setScoreA(String(a));
                         setScoreB(String(b));
-                        setKeepPartialPoints(false);
                       }}
                       className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-semibold text-stone-600 hover:border-emerald-500 hover:text-emerald-900"
                     >
@@ -757,7 +758,7 @@ export function CourtCard({
                   >
                     <Check className="h-4 w-4" />
                     {scoreA !== '' && scoreB !== ''
-                      ? `Save ${scoreA}–${scoreB}${hasMidGamePts && keepPartialPoints ? ` (${liveScore.pointsA}–${liveScore.pointsB})` : ''}`
+                      ? `Save ${scoreA}–${scoreB}`
                       : pickedWinner
                         ? 'Save Winner'
                         : 'Finish (No Score)'}

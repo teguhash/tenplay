@@ -202,12 +202,28 @@ export function decodeSessionFromShareHash(hash: string): Session | null {
   }
 }
 
-export function formatExportFilename(prefix: string, timestamp: number = Date.now()): string {
+export function slugifySessionName(name?: string): string {
+  if (!name) return '';
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
+
+export function formatExportFilename(
+  prefix: string,
+  timestamp: number = Date.now(),
+  sessionName?: string,
+): string {
   const d = new Date(timestamp);
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
-  return `${prefix}-${yyyy}-${mm}-${dd}.json`;
+  const slug = slugifySessionName(sessionName);
+  return slug
+    ? `${prefix}-${slug}-${yyyy}-${mm}-${dd}.json`
+    : `${prefix}-${yyyy}-${mm}-${dd}.json`;
 }
 
 export function triggerJsonDownload(filename: string, content: string): void {

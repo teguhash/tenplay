@@ -124,9 +124,16 @@ export function SessionResultsView({
               </div>
               <div>
                 <h1 className="text-xl font-extrabold tracking-tight">
-                  {isArchivedView ? 'Past Session Results' : 'Session Final Results'}
+                  {session.name
+                    ? session.name
+                    : isArchivedView
+                      ? 'Past Session Results'
+                      : 'Session Final Results'}
                 </h1>
                 <p className="text-xs text-emerald-200">
+                  {session.name
+                    ? `${isArchivedView ? 'Past Session' : 'Final Results'} · `
+                    : ''}
                   {modeLabel} · {session.matchHistory.length} match
                   {session.matchHistory.length === 1 ? '' : 'es'} ·{' '}
                   {durationText}

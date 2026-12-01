@@ -7,6 +7,7 @@ import {
   Layers,
   LayoutGrid,
   PauseCircle,
+  Pencil,
   Play,
   Plus,
   Sparkles,
@@ -81,6 +82,7 @@ interface SessionViewProps {
     result: { score?: MatchScore; winner?: MatchWinner },
   ) => void;
   onFinishSession: () => void;
+  onRenameSession: (newName: string) => void;
   onOpenTransfer: (tab?: 'transfer' | 'past') => void;
 }
 
@@ -114,6 +116,7 @@ export function SessionView({
   onUndoLastMatch,
   onUpdateMatchResult,
   onFinishSession,
+  onRenameSession,
   onOpenTransfer,
 }: SessionViewProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>('courts');
@@ -121,6 +124,8 @@ export function SessionView({
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [quickName, setQuickName] = useState('');
   const [quickPairB, setQuickPairB] = useState('');
+  const [isRenamingSession, setIsRenamingSession] = useState(false);
+  const [draftSessionName, setDraftSessionName] = useState(session.name ?? '');
 
   const stats = useMemo(() => computePlayerStats(session), [session]);
   const playerById = useMemo(
@@ -241,9 +246,45 @@ export function SessionView({
             <div className="flex min-w-0 items-center gap-2.5">
               <TenplayLogo className="h-9 w-9 shrink-0 rounded-xl ring-1 ring-emerald-700/70" />
               <div className="min-w-0">
-                <h1 className="truncate text-base font-bold leading-tight">
-                  Tenplay
-                </h1>
+                {isRenamingSession ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      onRenameSession(draftSessionName);
+                      setIsRenamingSession(false);
+                    }}
+                    className="flex items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      value={draftSessionName}
+                      onChange={(e) => setDraftSessionName(e.target.value)}
+                      onBlur={() => {
+                        onRenameSession(draftSessionName);
+                        setIsRenamingSession(false);
+                      }}
+                      placeholder="Session name (optional)"
+                      maxLength={80}
+                      autoFocus
+                      className="w-44 rounded-lg border border-emerald-600 bg-emerald-900 px-2 py-0.5 text-sm font-bold text-white placeholder:text-emerald-300/70 focus:outline-none sm:w-56"
+                    />
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftSessionName(session.name ?? '');
+                      setIsRenamingSession(true);
+                    }}
+                    title="Click to name or rename session"
+                    className="group flex max-w-full items-center gap-1.5 text-left"
+                  >
+                    <h1 className="truncate text-base font-bold leading-tight">
+                      {session.name || 'Tenplay'}
+                    </h1>
+                    <Pencil className="h-3 w-3 shrink-0 text-emerald-300/70 opacity-70 transition group-hover:opacity-100" />
+                  </button>
+                )}
                 <p className="truncate text-xs text-emerald-200">
                   {modeSummary} · {session.players.length} players
                 </p>
