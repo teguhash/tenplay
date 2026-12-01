@@ -184,9 +184,22 @@ export function HistoryPanel({
                   </div>
 
                   {match.score ? (
-                    <span className="rounded-xl bg-stone-100 px-3 py-1 font-mono text-sm font-black text-stone-900">
-                      {match.score.teamA} – {match.score.teamB}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {match.unfinished && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                          Temp
+                        </span>
+                      )}
+                      <span className="rounded-xl bg-stone-100 px-3 py-1 font-mono text-sm font-black text-stone-900">
+                        {match.score.teamA} – {match.score.teamB}
+                        {match.partialPoints && (
+                          <span className="ml-1.5 text-xs font-bold text-stone-500">
+                            ({match.partialPoints.teamA}–
+                            {match.partialPoints.teamB})
+                          </span>
+                        )}
+                      </span>
+                    </div>
                   ) : match.winner ? (
                     <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-900">
                       {match.winner === 'teamA'

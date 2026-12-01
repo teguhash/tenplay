@@ -1,13 +1,16 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  Check,
   FileJson,
   Flag,
   History,
   Layers,
   LayoutGrid,
+  PauseCircle,
   Play,
   Plus,
   Sparkles,
+  Trash2,
   Trophy,
   UserPlus,
   Users,
@@ -16,22 +19,27 @@ import {
 } from 'lucide-react';
 import type {
   CourtFlowMode,
+  LiveMatchScore,
   MatchScore,
   MatchWinner,
+  PartialPoints,
   Session,
 } from '../types';
 import { computePlayerStats, getCourtMode, playersRequiredForMode } from '../engine/stats';
 import { isRoundInProgress } from '../engine/session';
+import { formatLivePointLabel } from '../engine/scoring';
 import { CourtCard } from './CourtCard';
 import { UpcomingPreview } from './UpcomingPreview';
 import { PlayersPanel } from './PlayersPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { TenplayLogo } from './TenplayLogo';
+import { PlayerSuggestInput } from './PlayerSuggestInput';
 
 type ActiveTab = 'courts' | 'players' | 'history';
 
 interface SessionViewProps {
   session: Session;
+  knownPlayerNames: string[];
   onAddPlayer: (name: string) => void;
   onAddFixedPair: (nameA: string, nameB: string) => void;
   onPairPlayers: (idA: string, idB: string) => void;
@@ -50,9 +58,22 @@ interface SessionViewProps {
   onRerollCourt: (courtId: string) => void;
   onSwapPlayer: (courtId: string, outId: string, inId: string) => void;
   onCancelCourt: (courtId: string) => void;
+  onPauseMatch: (courtId: string) => void;
+  onResumePausedMatch: (pausedMatchId: string) => void;
+  onCompletePausedMatch: (pausedMatchId: string) => void;
+  onDiscardPausedMatch: (pausedMatchId: string) => void;
+  onUpdateLiveScore: (
+    courtId: string,
+    updater: (current: LiveMatchScore) => LiveMatchScore,
+  ) => void;
   onCompleteMatch: (
     courtId: string,
-    result?: { score?: MatchScore; winner?: MatchWinner },
+    result?: {
+      score?: MatchScore;
+      partialPoints?: PartialPoints;
+      unfinished?: boolean;
+      winner?: MatchWinner;
+    },
   ) => void;
   onUndoLastMatch: () => void;
   onUpdateMatchResult: (
@@ -65,6 +86,7 @@ interface SessionViewProps {
 
 export function SessionView({
   session,
+  knownPlayerNames,
   onAddPlayer,
   onAddFixedPair,
   onPairPlayers,
@@ -83,6 +105,11 @@ export function SessionView({
   onRerollCourt,
   onSwapPlayer,
   onCancelCourt,
+  onPauseMatch,
+  onResumePausedMatch,
+  onCompletePausedMatch,
+  onDiscardPausedMatch,
+  onUpdateLiveScore,
   onCompleteMatch,
   onUndoLastMatch,
   onUpdateMatchResult,
@@ -446,23 +473,38 @@ export function SessionView({
                   </button>
                 </div>
                 <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
-                  <input
-                    type="text"
+                  <PlayerSuggestInput
                     value={quickName}
-                    onChange={(e) => setQuickName(e.target.value)}
+                    onChange={setQuickName}
+                    knownNames={knownPlayerNames}
+                    excludeNames={[
+                      ...session.players.map((p) => p.name),
+                      quickPairB,
+                    ]}
+                    allowCommaList={!isFixedDoubles}
+                    onSelectDirect={
+                      isFixedDoubles
+                        ? undefined
+                        : (name) => {
+                            onAddPlayer(name);
+                            setShowQuickAdd(false);
+                          }
+                    }
                     placeholder={
                       isFixedDoubles ? 'Player 1 name' : 'New player name'
                     }
                     autoFocus
-                    className="min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm focus:border-emerald-700 focus:outline-none"
                   />
                   {isFixedDoubles && (
-                    <input
-                      type="text"
+                    <PlayerSuggestInput
                       value={quickPairB}
-                      onChange={(e) => setQuickPairB(e.target.value)}
+                      onChange={setQuickPairB}
+                      knownNames={knownPlayerNames}
+                      excludeNames={[
+                        ...session.players.map((p) => p.name),
+                        quickName,
+                      ]}
                       placeholder="Partner name (optional)"
-                      className="min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm focus:border-emerald-700 focus:outline-none"
                     />
                   )}
                   <button
@@ -509,6 +551,8 @@ export function SessionView({
                     onAssign={onAssignCourt}
                     onReroll={onRerollCourt}
                     onCancel={onCancelCourt}
+                    onPauseMatch={onPauseMatch}
+                    onUpdateLiveScore={onUpdateLiveScore}
                     onComplete={onCompleteMatch}
                     onSwapPlayer={onSwapPlayer}
                     onRename={onRenameCourt}
@@ -517,6 +561,103 @@ export function SessionView({
                 );
               })}
             </div>
+
+            {/* Unfinished / On-Hold Matches with Temporary Scores */}
+            {(session.pausedMatches?.length ?? 0) > 0 && (
+              <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-1.5 text-sm font-bold text-amber-950">
+                    <PauseCircle className="h-4 w-4 text-amber-700" />
+                    Unfinished Matches on Hold ({session.pausedMatches!.length})
+                  </h2>
+                  <span className="text-xs text-amber-800">
+                    Temporary scores are saved automatically
+                  </span>
+                </div>
+
+                <ul className="mt-3 space-y-2">
+                  {session.pausedMatches!.map((pm) => {
+                    const nameOf = (id: string) =>
+                      playerById.get(id)?.name ?? 'Unknown';
+                    const hasOpenCourt = session.courts.some(
+                      (c) => c.currentMatch === null,
+                    );
+                    const allPlayersAvailable = [
+                      ...pm.teamA,
+                      ...pm.teamB,
+                    ].every((id) => {
+                      const pl = playerById.get(id);
+                      return (
+                        pl && pl.status === 'active' && !stats[id]?.isOnCourt
+                      );
+                    });
+                    const canResume = hasOpenCourt && allPlayersAvailable;
+
+                    return (
+                      <li
+                        key={pm.id}
+                        className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-200 bg-white p-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-stone-900">
+                            {pm.teamA.map(nameOf).join(' & ')}{' '}
+                            <span className="text-xs font-black text-stone-400">
+                              vs
+                            </span>{' '}
+                            {pm.teamB.map(nameOf).join(' & ')}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                            <span className="rounded-md bg-emerald-950 px-2 py-0.5 font-mono font-black text-lime-300">
+                              {pm.liveScore.gamesA} – {pm.liveScore.gamesB}
+                            </span>
+                            <span className="font-mono font-bold text-stone-700">
+                              {formatLivePointLabel(pm.liveScore)}
+                            </span>
+                            <span className="text-stone-400">
+                              · {pm.courtName}
+                            </span>
+                            {!canResume && (
+                              <span className="text-[11px] font-semibold text-amber-700">
+                                ({!hasOpenCourt ? 'No open court' : 'Player busy/paused'})
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!canResume}
+                            onClick={() => onResumePausedMatch(pm.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-900 px-3 py-1.5 text-xs font-bold text-lime-200 transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-stone-200 disabled:text-stone-400"
+                          >
+                            <Play className="h-3 w-3 fill-current" />
+                            Resume
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onCompletePausedMatch(pm.id)}
+                            title="Record this temporary score in Match History"
+                            className="inline-flex items-center gap-1 rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-100"
+                          >
+                            <Check className="h-3.5 w-3.5 text-emerald-700" />
+                            Save Score
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDiscardPausedMatch(pm.id)}
+                            title="Discard paused match"
+                            className="rounded-lg border border-stone-200 bg-white p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
 
             {/* Upcoming Matches / Rounds Roster Preview */}
             <UpcomingPreview
@@ -575,6 +716,7 @@ export function SessionView({
           <PlayersPanel
             session={session}
             stats={stats}
+            knownPlayerNames={knownPlayerNames}
             onAddPlayer={onAddPlayer}
             onAddFixedPair={onAddFixedPair}
             onPairPlayers={onPairPlayers}

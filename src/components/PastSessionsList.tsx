@@ -6,7 +6,6 @@ import {
   History,
   Trash2,
   Trophy,
-  Users,
 } from 'lucide-react';
 import type { Session } from '../types';
 import {
@@ -18,7 +17,6 @@ import {
 interface PastSessionsListProps {
   sessions: Session[];
   onViewSession: (session: Session) => void;
-  onReusePlayers: (playerNames: string[]) => void;
   onExportSession: (session: Session) => void;
   onDeleteSession: (sessionId: string) => void;
   emptyMessage?: string;
@@ -41,7 +39,6 @@ function formatDateLabel(ms: number): string {
 export function PastSessionsList({
   sessions,
   onViewSession,
-  onReusePlayers,
   onExportSession,
   onDeleteSession,
   emptyMessage = 'Completed sessions are automatically saved here.',
@@ -132,15 +129,6 @@ export function PastSessionsList({
               >
                 <Eye className="h-3.5 w-3.5" />
                 View Results
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onReusePlayers(item.players.map((p) => p.name))}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-bold text-stone-700 transition hover:bg-stone-100"
-              >
-                <Users className="h-3.5 w-3.5 text-emerald-800" />
-                Reuse Players
               </button>
 
               <button

@@ -1,9 +1,13 @@
 import type {
+  ActiveMatch,
   CompletedMatch,
   CourtFlowMode,
   FixedPair,
+  LiveMatchScore,
   MatchScore,
   MatchWinner,
+  PartialPoints,
+  PausedMatch,
   Player,
   Session,
   SetupConfig,
@@ -17,6 +21,7 @@ import {
   proposeMatchForCourt,
   type Rng,
 } from './scheduler';
+import { createInitialLiveScore, hasNonZeroLiveScore } from './scoring';
 import { computeLatecomerOffset, computePlayerStats } from './stats';
 
 export const SESSION_SCHEMA_VERSION = 1;
@@ -395,11 +400,35 @@ export function finishSession(
   session: Session,
   now: number = Date.now(),
 ): Session {
+  // Preserve any active matches that already have a temporary score so nothing is lost
+  const newlyPaused: PausedMatch[] = [];
+  for (const court of session.courts) {
+    if (court.currentMatch && hasNonZeroLiveScore(court.currentMatch.liveScore)) {
+      newlyPaused.push({
+        id: court.currentMatch.id,
+        mode: court.currentMatch.mode,
+        teamA: [...court.currentMatch.teamA],
+        teamB: [...court.currentMatch.teamB],
+        startedAt: court.currentMatch.startedAt,
+        pausedAt: now,
+        courtName: court.name,
+        roundNumber: court.currentMatch.roundNumber,
+        liveScore: court.currentMatch.liveScore!,
+      });
+    }
+  }
+
+  const existingPaused = session.pausedMatches ?? [];
+  const mergedPaused = [
+    ...newlyPaused,
+    ...existingPaused.filter((p) => !newlyPaused.some((n) => n.id === p.id)),
+  ];
+
   return {
     ...session,
     status: 'finished',
     finishedAt: now,
-    // Clear any unstarted/in-progress matches so rankings cleanly reflect completed matches
+    pausedMatches: mergedPaused,
     courts: session.courts.map((c) => ({
       ...c,
       currentMatch: null,
@@ -676,11 +705,181 @@ export function cancelCourtMatch(session: Session, courtId: string): Session {
   };
 }
 
+export function updateCourtLiveScore(
+  session: Session,
+  courtId: string,
+  updater: (current: LiveMatchScore) => LiveMatchScore,
+): Session {
+  const court = session.courts.find((c) => c.id === courtId);
+  if (!court || !court.currentMatch) return session;
+
+  const baseScore = court.currentMatch.liveScore ?? createInitialLiveScore();
+  const nextScore = updater(baseScore);
+  if (nextScore === baseScore) return session;
+
+  return {
+    ...session,
+    courts: session.courts.map((c) =>
+      c.id === courtId && c.currentMatch
+        ? {
+            ...c,
+            currentMatch: {
+              ...c.currentMatch,
+              liveScore: nextScore,
+            },
+          }
+        : c,
+    ),
+  };
+}
+
+export function pauseCourtMatch(
+  session: Session,
+  courtId: string,
+  now: number = Date.now(),
+): Session {
+  const court = session.courts.find((c) => c.id === courtId);
+  if (!court || !court.currentMatch) return session;
+
+  const match = court.currentMatch;
+  const paused: PausedMatch = {
+    id: match.id,
+    mode: match.mode,
+    teamA: [...match.teamA],
+    teamB: [...match.teamB],
+    startedAt: match.startedAt,
+    pausedAt: now,
+    courtName: court.name,
+    roundNumber: match.roundNumber,
+    liveScore: match.liveScore ?? createInitialLiveScore(),
+  };
+
+  const existingPaused = session.pausedMatches ?? [];
+
+  return {
+    ...session,
+    pausedMatches: [
+      paused,
+      ...existingPaused.filter((p) => p.id !== paused.id),
+    ],
+    courts: session.courts.map((c) =>
+      c.id === courtId ? { ...c, currentMatch: null } : c,
+    ),
+  };
+}
+
+export function resumePausedMatch(
+  session: Session,
+  pausedMatchId: string,
+  targetCourtId?: string,
+): Session {
+  const pausedList = session.pausedMatches ?? [];
+  const paused = pausedList.find((p) => p.id === pausedMatchId);
+  if (!paused) return session;
+
+  // Pick requested open court or first open court
+  const targetCourt = targetCourtId
+    ? session.courts.find((c) => c.id === targetCourtId && c.currentMatch === null)
+    : session.courts.find((c) => c.currentMatch === null);
+  if (!targetCourt) return session;
+
+  // Ensure all players in the paused match are currently active and not on another court
+  const stats = computePlayerStats(session);
+  const playerMap = new Map(session.players.map((p) => [p.id, p]));
+  const allIds = [...paused.teamA, ...paused.teamB];
+  const allAvailable = allIds.every((id) => {
+    const pl = playerMap.get(id);
+    return pl && pl.status === 'active' && !stats[id]?.isOnCourt;
+  });
+  if (!allAvailable) return session;
+
+  const restored: ActiveMatch = {
+    id: paused.id,
+    courtId: targetCourt.id,
+    mode: paused.mode,
+    teamA: [...paused.teamA],
+    teamB: [...paused.teamB],
+    startedAt: paused.startedAt,
+    roundNumber: paused.roundNumber,
+    liveScore: paused.liveScore,
+  };
+
+  return {
+    ...session,
+    pausedMatches: pausedList.filter((p) => p.id !== pausedMatchId),
+    courts: session.courts.map((c) =>
+      c.id === targetCourt.id
+        ? { ...c, currentMatch: restored, completedRoundNumber: undefined }
+        : c,
+    ),
+  };
+}
+
+export function discardPausedMatch(
+  session: Session,
+  pausedMatchId: string,
+): Session {
+  const pausedList = session.pausedMatches ?? [];
+  return {
+    ...session,
+    pausedMatches: pausedList.filter((p) => p.id !== pausedMatchId),
+  };
+}
+
+export function completePausedMatch(
+  session: Session,
+  pausedMatchId: string,
+  options?: { now?: number; unfinished?: boolean },
+): Session {
+  const pausedList = session.pausedMatches ?? [];
+  const paused = pausedList.find((p) => p.id === pausedMatchId);
+  if (!paused) return session;
+
+  const now = options?.now ?? Date.now();
+  const maxSeq = session.matchHistory.reduce(
+    (max, item) => Math.max(max, item.sequence),
+    0,
+  );
+  const ls = paused.liveScore;
+  const hasGames = ls.gamesA > 0 || ls.gamesB > 0;
+  const hasPts = ls.pointsA !== '0' || ls.pointsB !== '0';
+  const score: MatchScore | undefined =
+    hasGames || hasPts ? { teamA: ls.gamesA, teamB: ls.gamesB } : undefined;
+  const partialPoints: PartialPoints | undefined = hasPts
+    ? { teamA: ls.pointsA, teamB: ls.pointsB }
+    : undefined;
+
+  const completed: CompletedMatch = {
+    id: paused.id,
+    sequence: maxSeq + 1,
+    courtId: session.courts[0]?.id ?? 'paused',
+    courtName: paused.courtName,
+    mode: paused.mode,
+    teamA: [...paused.teamA],
+    teamB: [...paused.teamB],
+    score,
+    partialPoints,
+    unfinished: options?.unfinished ?? hasPts,
+    winner: deriveWinnerFromScore(score),
+    startedAt: paused.startedAt,
+    completedAt: now,
+    roundNumber: paused.roundNumber,
+  };
+
+  return {
+    ...session,
+    pausedMatches: pausedList.filter((p) => p.id !== pausedMatchId),
+    matchHistory: [...session.matchHistory, completed],
+  };
+}
+
 export function completeMatch(
   session: Session,
   courtId: string,
   result?: {
     score?: MatchScore;
+    partialPoints?: PartialPoints;
+    unfinished?: boolean;
     winner?: MatchWinner;
     now?: number;
     skipAutoAssign?: boolean;
@@ -706,6 +905,8 @@ export function completeMatch(
     teamA: [...match.teamA],
     teamB: [...match.teamB],
     score: result?.score,
+    partialPoints: result?.partialPoints,
+    unfinished: result?.unfinished,
     winner: deriveWinnerFromScore(result?.score, result?.winner),
     startedAt: match.startedAt,
     completedAt: now,

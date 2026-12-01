@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { MatchScore, MatchWinner, Session, SetupConfig } from './types';
 import {
   addCourt,
@@ -8,15 +8,19 @@ import {
   assignCourt,
   cancelCourtMatch,
   completeMatch,
+  completePausedMatch,
   createSession,
+  discardPausedMatch,
   finishSession,
   pairPlayers,
+  pauseCourtMatch,
   removeCourt,
   removePlayer,
   renameCourt,
   reopenSession,
   rerollCourt,
   reshuffleUpcoming,
+  resumePausedMatch,
   setAutoAssignNext,
   setCourtFlow,
   startNextRound,
@@ -24,14 +28,19 @@ import {
   togglePlayerStatus,
   undoLastMatch,
   unpairPlayers,
+  updateCourtLiveScore,
   updateMatchResult,
 } from './engine/session';
 import {
+  collectKnownPlayerNames,
   loadArchive,
+  loadKnownPlayers,
   loadSession,
   mergeArchivedSessions,
+  rememberPlayerNames,
   removeArchivedSession,
   saveArchive,
+  saveKnownPlayers,
   saveSession,
   upsertArchivedSession,
 } from './engine/storage';
@@ -50,10 +59,12 @@ import { DataTransferModal } from './components/DataTransferModal';
 export function App() {
   const [session, setSession] = useState<Session | null>(() => loadSession());
   const [archive, setArchive] = useState<Session[]>(() => loadArchive());
+  const [savedKnownPlayers, setSavedKnownPlayers] = useState<string[]>(() =>
+    loadKnownPlayers(),
+  );
   const [viewingArchivedId, setViewingArchivedId] = useState<string | null>(
     null,
   );
-  const [carryoverPlayers, setCarryoverPlayers] = useState<string[]>([]);
   const [transferModal, setTransferModal] = useState<{
     open: boolean;
     tab: 'transfer' | 'past';
@@ -71,6 +82,16 @@ export function App() {
   useEffect(() => {
     saveArchive(archive);
   }, [archive]);
+
+  useEffect(() => {
+    saveKnownPlayers(savedKnownPlayers);
+  }, [savedKnownPlayers]);
+
+  // All known player names across saved history, archived sessions, and current session
+  const knownPlayerNames = useMemo(
+    () => collectKnownPlayerNames(savedKnownPlayers, archive, session),
+    [savedKnownPlayers, archive, session],
+  );
 
   // Detect shared session transfer links (#import=...) on initial load
   useEffect(() => {
@@ -96,6 +117,11 @@ export function App() {
     });
   }, []);
 
+  const rememberNames = (names: string[]) => {
+    if (names.length === 0) return;
+    setSavedKnownPlayers((prev) => rememberPlayerNames(prev, names));
+  };
+
   const openTransferModal = (tab: 'transfer' | 'past' = 'transfer') => {
     setTransferModal({ open: true, tab, pendingImport: null });
   };
@@ -106,38 +132,40 @@ export function App() {
 
   const handleStartSession = (config: SetupConfig) => {
     const created = createSession(config, { autoAssign: true });
+    rememberNames(created.players.map((p) => p.name));
     setSession(created);
     setViewingArchivedId(null);
-    setCarryoverPlayers([]);
   };
 
   const handleFinishSession = () => {
     if (!session) return;
     const finished = finishSession(session);
+    rememberNames(finished.players.map((p) => p.name));
     setSession(finished);
     if (finished.matchHistory.length > 0) {
       setArchive((prev) => upsertArchivedSession(prev, finished));
     }
   };
 
-  const handleNewSession = (
-    keepPlayers: boolean,
-    sourcePlayers?: string[],
-  ) => {
-    // Auto-archive existing session if it has completed matches
-    if (session && session.matchHistory.length > 0) {
-      setArchive((prev) => upsertArchivedSession(prev, session));
-    }
-
-    if (sourcePlayers && sourcePlayers.length > 0) {
-      setCarryoverPlayers(sourcePlayers);
-    } else if (keepPlayers && session) {
-      setCarryoverPlayers(session.players.map((p) => p.name));
-    } else {
-      setCarryoverPlayers([]);
+  const handleNewSession = () => {
+    if (session) {
+      rememberNames(session.players.map((p) => p.name));
+      if (session.matchHistory.length > 0) {
+        setArchive((prev) => upsertArchivedSession(prev, session));
+      }
     }
     setViewingArchivedId(null);
     setSession(null);
+  };
+
+  const handleAddPlayer = (name: string) => {
+    rememberNames([name]);
+    setSession((s) => (s ? addPlayer(s, name) : s));
+  };
+
+  const handleAddFixedPair = (a: string, b: string) => {
+    rememberNames([a, b]);
+    setSession((s) => (s ? addFixedPair(s, a, b) : s));
   };
 
   const handleUpdateCurrentMatchResult = (
@@ -169,6 +197,28 @@ export function App() {
     });
   };
 
+  const handleCompleteCurrentPausedMatch = (pausedMatchId: string) => {
+    setSession((prev) => {
+      if (!prev) return prev;
+      const updated = completePausedMatch(prev, pausedMatchId);
+      if (updated.status === 'finished' && updated.matchHistory.length > 0) {
+        setArchive((arch) => upsertArchivedSession(arch, updated));
+      }
+      return updated;
+    });
+  };
+
+  const handleDiscardCurrentPausedMatch = (pausedMatchId: string) => {
+    setSession((prev) => {
+      if (!prev) return prev;
+      const updated = discardPausedMatch(prev, pausedMatchId);
+      if (updated.status === 'finished' && updated.matchHistory.length > 0) {
+        setArchive((arch) => upsertArchivedSession(arch, updated));
+      }
+      return updated;
+    });
+  };
+
   const handleUpdateArchivedMatchResult = (
     archivedId: string,
     matchId: string,
@@ -191,6 +241,32 @@ export function App() {
     );
   };
 
+  const handleCompleteArchivedPausedMatch = (
+    archivedId: string,
+    pausedMatchId: string,
+  ) => {
+    setArchive((prev) =>
+      prev.map((item) =>
+        item.id === archivedId
+          ? completePausedMatch(item, pausedMatchId)
+          : item,
+      ),
+    );
+  };
+
+  const handleDiscardArchivedPausedMatch = (
+    archivedId: string,
+    pausedMatchId: string,
+  ) => {
+    setArchive((prev) =>
+      prev.map((item) =>
+        item.id === archivedId
+          ? discardPausedMatch(item, pausedMatchId)
+          : item,
+      ),
+    );
+  };
+
   const handleExportSingleSession = (target: Session) => {
     triggerJsonDownload(
       formatExportFilename(
@@ -202,6 +278,7 @@ export function App() {
   };
 
   const handleImportSessionAsCurrent = (imported: Session) => {
+    rememberNames(imported.players.map((p) => p.name));
     if (session && session.id !== imported.id && session.matchHistory.length > 0) {
       setArchive((prev) => upsertArchivedSession(prev, session));
     }
@@ -213,6 +290,7 @@ export function App() {
   };
 
   const handleImportSessionToArchive = (imported: Session) => {
+    rememberNames(imported.players.map((p) => p.name));
     setArchive((prev) => upsertArchivedSession(prev, imported));
   };
 
@@ -221,6 +299,12 @@ export function App() {
     backupArchive: Session[],
     replaceCurrent: boolean,
   ) => {
+    const allImportedNames = [
+      ...(backupCurrent?.players.map((p) => p.name) ?? []),
+      ...backupArchive.flatMap((s) => s.players.map((p) => p.name)),
+    ];
+    rememberNames(allImportedNames);
+
     const incomingArchive = [...backupArchive];
     if (backupCurrent && !replaceCurrent && backupCurrent.matchHistory.length > 0) {
       incomingArchive.push(backupCurrent);
@@ -265,14 +349,7 @@ export function App() {
         session={viewingArchivedSession}
         isArchivedView
         onBackOrResume={() => setViewingArchivedId(null)}
-        onNewSession={(keepPlayers) =>
-          handleNewSession(
-            keepPlayers,
-            keepPlayers
-              ? viewingArchivedSession.players.map((p) => p.name)
-              : undefined,
-          )
-        }
+        onNewSession={handleNewSession}
         onExportJson={() => handleExportSingleSession(viewingArchivedSession)}
         onOpenTransfer={openTransferModal}
         onUndoLastMatch={() =>
@@ -285,12 +362,18 @@ export function App() {
             result,
           )
         }
+        onCompletePausedMatch={(pmId) =>
+          handleCompleteArchivedPausedMatch(viewingArchivedSession.id, pmId)
+        }
+        onDiscardPausedMatch={(pmId) =>
+          handleDiscardArchivedPausedMatch(viewingArchivedSession.id, pmId)
+        }
       />
     );
   } else if (!session) {
     mainContent = (
       <SetupScreen
-        initialPlayers={carryoverPlayers}
+        knownPlayerNames={knownPlayerNames}
         archive={archive}
         onStart={handleStartSession}
         onOpenTransfer={openTransferModal}
@@ -306,21 +389,22 @@ export function App() {
         onBackOrResume={() =>
           setSession((s) => (s ? reopenSession(s) : s))
         }
-        onNewSession={(keepPlayers) => handleNewSession(keepPlayers)}
+        onNewSession={handleNewSession}
         onExportJson={() => handleExportSingleSession(session)}
         onOpenTransfer={openTransferModal}
         onUndoLastMatch={handleUndoCurrentLastMatch}
         onUpdateMatchResult={handleUpdateCurrentMatchResult}
+        onCompletePausedMatch={handleCompleteCurrentPausedMatch}
+        onDiscardPausedMatch={handleDiscardCurrentPausedMatch}
       />
     );
   } else {
     mainContent = (
       <SessionView
         session={session}
-        onAddPlayer={(name) => setSession((s) => (s ? addPlayer(s, name) : s))}
-        onAddFixedPair={(a, b) =>
-          setSession((s) => (s ? addFixedPair(s, a, b) : s))
-        }
+        knownPlayerNames={knownPlayerNames}
+        onAddPlayer={handleAddPlayer}
+        onAddFixedPair={handleAddFixedPair}
         onPairPlayers={(idA, idB) =>
           setSession((s) => (s ? pairPlayers(s, idA, idB) : s))
         }
@@ -365,6 +449,17 @@ export function App() {
         onCancelCourt={(courtId) =>
           setSession((s) => (s ? cancelCourtMatch(s, courtId) : s))
         }
+        onPauseMatch={(courtId) =>
+          setSession((s) => (s ? pauseCourtMatch(s, courtId) : s))
+        }
+        onResumePausedMatch={(pmId) =>
+          setSession((s) => (s ? resumePausedMatch(s, pmId) : s))
+        }
+        onCompletePausedMatch={handleCompleteCurrentPausedMatch}
+        onDiscardPausedMatch={handleDiscardCurrentPausedMatch}
+        onUpdateLiveScore={(courtId, updater) =>
+          setSession((s) => (s ? updateCourtLiveScore(s, courtId, updater) : s))
+        }
         onCompleteMatch={(courtId, result) =>
           setSession((s) => (s ? completeMatch(s, courtId, result) : s))
         }
@@ -391,7 +486,6 @@ export function App() {
         onImportSessionToArchive={handleImportSessionToArchive}
         onImportBackup={handleImportBackup}
         onViewArchivedSession={(s) => setViewingArchivedId(s.id)}
-        onReusePlayers={(names) => handleNewSession(true, names)}
         onDeleteArchivedSession={handleDeleteArchivedSession}
       />
     </>

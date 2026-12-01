@@ -3,7 +3,9 @@ import { SESSION_SCHEMA_VERSION } from './session';
 
 const STORAGE_KEY = 'tenplay.session.v1';
 const ARCHIVE_KEY = 'tenplay.archive.v1';
+const PLAYERS_KEY = 'tenplay.players.v1';
 const MAX_ARCHIVED_SESSIONS = 50;
+const MAX_KNOWN_PLAYERS = 200;
 
 export function normalizeSession(raw: unknown): Session | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -56,6 +58,9 @@ export function normalizeSession(raw: unknown): Session | null {
     currentRound:
       typeof parsed.currentRound === 'number' ? parsed.currentRound : 0,
     pairs: Array.isArray(parsed.pairs) ? parsed.pairs : [],
+    pausedMatches: Array.isArray(parsed.pausedMatches)
+      ? parsed.pausedMatches
+      : [],
   };
 }
 
@@ -173,4 +178,113 @@ export function mergeArchivedSessions(
     .slice(0, MAX_ARCHIVED_SESSIONS);
 
   return { merged, addedCount, updatedCount };
+}
+
+export function loadKnownPlayers(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PLAYERS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === 'string')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function saveKnownPlayers(names: string[]): void {
+  try {
+    window.localStorage.setItem(
+      PLAYERS_KEY,
+      JSON.stringify(names.slice(0, MAX_KNOWN_PLAYERS)),
+    );
+  } catch {
+    // Ignore storage quota or private-browsing write errors
+  }
+}
+
+/**
+ * Merges newly used player names to the front of the known-players list
+ * (case-insensitive deduplication, preserving latest casing).
+ */
+export function rememberPlayerNames(
+  existing: string[],
+  newNames: string[],
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of [...newNames, ...existing]) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+    if (result.length >= MAX_KNOWN_PLAYERS) break;
+  }
+
+  return result;
+}
+
+/**
+ * Combines saved known players with players found in archived sessions and
+ * any optional current session (deduplicated case-insensitively).
+ */
+export function collectKnownPlayerNames(
+  savedKnown: string[],
+  archive: Session[],
+  currentSession?: Session | null,
+): string[] {
+  const fromSessions: string[] = [];
+  if (currentSession) {
+    for (const p of currentSession.players) fromSessions.push(p.name);
+  }
+  for (const s of archive) {
+    for (const p of s.players) fromSessions.push(p.name);
+  }
+  return rememberPlayerNames(fromSessions, savedKnown);
+}
+
+/**
+ * Filters known player names for autocomplete suggestions while typing,
+ * excluding names already present in the current roster.
+ * Prefix matches are ranked ahead of substring matches.
+ */
+export function filterPlayerSuggestions(
+  knownNames: string[],
+  query: string,
+  excludeNames: string[],
+  limit = 6,
+): string[] {
+  const excluded = new Set(
+    excludeNames.map((n) => n.trim().toLowerCase()).filter(Boolean),
+  );
+  const q = query.trim().toLowerCase();
+
+  const available = knownNames.filter(
+    (name) => !excluded.has(name.toLowerCase()),
+  );
+
+  if (!q) {
+    return available.slice(0, limit);
+  }
+
+  const prefix: string[] = [];
+  const contains: string[] = [];
+
+  for (const name of available) {
+    const lower = name.toLowerCase();
+    if (lower === q) continue;
+    if (lower.startsWith(q)) {
+      prefix.push(name);
+    } else if (lower.includes(q)) {
+      contains.push(name);
+    }
+  }
+
+  return [...prefix, ...contains].slice(0, limit);
 }

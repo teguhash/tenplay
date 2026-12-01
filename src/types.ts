@@ -10,6 +10,20 @@ export type SessionStatus = 'active' | 'finished';
 
 export type MatchWinner = 'teamA' | 'teamB' | 'draw';
 
+export type TennisPoint = '0' | '15' | '30' | '40' | 'AD';
+
+export interface LiveScoreSnapshot {
+  gamesA: number;
+  gamesB: number;
+  pointsA: TennisPoint;
+  pointsB: TennisPoint;
+}
+
+export interface LiveMatchScore extends LiveScoreSnapshot {
+  noAd: boolean;
+  history: LiveScoreSnapshot[];
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -32,6 +46,11 @@ export interface MatchScore {
   teamB: number;
 }
 
+export interface PartialPoints {
+  teamA: TennisPoint;
+  teamB: TennisPoint;
+}
+
 export interface ActiveMatch {
   id: string;
   courtId: string;
@@ -40,6 +59,22 @@ export interface ActiveMatch {
   teamB: string[];
   startedAt: number;
   roundNumber?: number;
+  /**
+   * Live / temporary tennis score tracked while the match is in progress.
+   */
+  liveScore?: LiveMatchScore;
+}
+
+export interface PausedMatch {
+  id: string;
+  mode: MatchMode;
+  teamA: string[];
+  teamB: string[];
+  startedAt: number;
+  pausedAt: number;
+  courtName: string;
+  roundNumber?: number;
+  liveScore: LiveMatchScore;
 }
 
 export interface CompletedMatch {
@@ -51,6 +86,8 @@ export interface CompletedMatch {
   teamA: string[];
   teamB: string[];
   score?: MatchScore;
+  partialPoints?: PartialPoints;
+  unfinished?: boolean;
   winner?: MatchWinner;
   startedAt: number;
   completedAt: number;
@@ -88,6 +125,7 @@ export interface Session {
   players: Player[];
   pairs: FixedPair[];
   courts: Court[];
+  pausedMatches?: PausedMatch[];
   matchHistory: CompletedMatch[];
 }
 

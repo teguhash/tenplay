@@ -16,10 +16,12 @@ import {
   getFairnessSummary,
   hasScoredMatches,
 } from '../engine/stats';
+import { PlayerSuggestInput } from './PlayerSuggestInput';
 
 interface PlayersPanelProps {
   session: Session;
   stats: Record<string, PlayerStats>;
+  knownPlayerNames: string[];
   onAddPlayer: (name: string) => void;
   onAddFixedPair: (nameA: string, nameB: string) => void;
   onPairPlayers: (idA: string, idB: string) => void;
@@ -31,6 +33,7 @@ interface PlayersPanelProps {
 export function PlayersPanel({
   session,
   stats,
+  knownPlayerNames,
   onAddPlayer,
   onAddFixedPair,
   onPairPlayers,
@@ -147,19 +150,25 @@ export function PlayersPanel({
             onSubmit={handleAddPair}
             className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]"
           >
-            <input
-              type="text"
+            <PlayerSuggestInput
               value={pairNameA}
-              onChange={(e) => setPairNameA(e.target.value)}
+              onChange={setPairNameA}
+              knownNames={knownPlayerNames}
+              excludeNames={[
+                ...session.players.map((p) => p.name),
+                pairNameB,
+              ]}
               placeholder="Partner 1 name"
-              className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm focus:border-emerald-700 focus:outline-none"
             />
-            <input
-              type="text"
+            <PlayerSuggestInput
               value={pairNameB}
-              onChange={(e) => setPairNameB(e.target.value)}
+              onChange={setPairNameB}
+              knownNames={knownPlayerNames}
+              excludeNames={[
+                ...session.players.map((p) => p.name),
+                pairNameA,
+              ]}
               placeholder="Partner 2 name"
-              className="rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm focus:border-emerald-700 focus:outline-none"
             />
             <button
               type="submit"
@@ -172,12 +181,14 @@ export function PlayersPanel({
           </form>
         ) : (
           <form onSubmit={handleAddSingle} className="mt-3 flex gap-2">
-            <input
-              type="text"
+            <PlayerSuggestInput
               value={singleName}
-              onChange={(e) => setSingleName(e.target.value)}
+              onChange={setSingleName}
+              knownNames={knownPlayerNames}
+              excludeNames={session.players.map((p) => p.name)}
+              allowCommaList
+              onSelectDirect={(name) => onAddPlayer(name)}
               placeholder="Player name (or comma-separated)"
-              className="min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm focus:border-emerald-700 focus:outline-none"
             />
             <button
               type="submit"

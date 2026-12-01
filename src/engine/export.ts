@@ -50,13 +50,19 @@ export function formatSessionSummary(session: Session): string {
     for (const match of session.matchHistory) {
       const teamA = match.teamA.map(nameOf).join(' & ');
       const teamB = match.teamB.map(nameOf).join(' & ');
+      const ptsSuffix = match.partialPoints
+        ? ` (${match.partialPoints.teamA}-${match.partialPoints.teamB})`
+        : '';
+      const unfinishedTag = match.unfinished ? ' [Unfinished]' : '';
       const scoreText = match.score
-        ? ` [${match.score.teamA}-${match.score.teamB}]`
-        : match.winner === 'teamA'
-          ? ` (Winner: ${teamA})`
-          : match.winner === 'teamB'
-            ? ` (Winner: ${teamB})`
-            : '';
+        ? ` [${match.score.teamA}-${match.score.teamB}${ptsSuffix}]${unfinishedTag}`
+        : match.partialPoints
+          ? ` [${match.partialPoints.teamA}-${match.partialPoints.teamB}]${unfinishedTag}`
+          : match.winner === 'teamA'
+            ? ` (Winner: ${teamA})`
+            : match.winner === 'teamB'
+              ? ` (Winner: ${teamB})`
+              : '';
       const roundPrefix = match.roundNumber ? `R${match.roundNumber} · ` : '';
       lines.push(
         `${match.sequence}. ${roundPrefix}${match.courtName}: ${teamA} vs ${teamB}${scoreText}`,

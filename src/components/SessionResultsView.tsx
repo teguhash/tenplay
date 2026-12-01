@@ -6,10 +6,11 @@ import {
   Download,
   FileJson,
   Medal,
-  RotateCcw,
+  PauseCircle,
+  PlusCircle,
   Scale,
+  Trash2,
   Trophy,
-  Users,
 } from 'lucide-react';
 import type { MatchScore, MatchWinner, Session } from '../types';
 import {
@@ -18,6 +19,7 @@ import {
   getFairnessSummary,
   hasScoredMatches,
 } from '../engine/stats';
+import { formatLivePointLabel } from '../engine/scoring';
 import { formatSessionSummary } from '../engine/export';
 import { HistoryPanel } from './HistoryPanel';
 
@@ -25,7 +27,7 @@ interface SessionResultsViewProps {
   session: Session;
   isArchivedView?: boolean;
   onBackOrResume: () => void;
-  onNewSession: (keepPlayers: boolean) => void;
+  onNewSession: () => void;
   onExportJson: () => void;
   onOpenTransfer: (tab?: 'transfer' | 'past') => void;
   onUndoLastMatch: () => void;
@@ -33,6 +35,8 @@ interface SessionResultsViewProps {
     matchId: string,
     result: { score?: MatchScore; winner?: MatchWinner },
   ) => void;
+  onCompletePausedMatch?: (pausedMatchId: string) => void;
+  onDiscardPausedMatch?: (pausedMatchId: string) => void;
 }
 
 function formatSessionDuration(startMs: number, endMs: number): string {
@@ -52,6 +56,8 @@ export function SessionResultsView({
   onOpenTransfer,
   onUndoLastMatch,
   onUpdateMatchResult,
+  onCompletePausedMatch,
+  onDiscardPausedMatch,
 }: SessionResultsViewProps) {
   const isFixedDoubles =
     session.mode === 'doubles' && session.partnerMode === 'fixed';
@@ -451,6 +457,74 @@ export function SessionResultsView({
           </div>
         </section>
 
+        {/* Unfinished / On-Hold Matches with Temporary Scores */}
+        {(session.pausedMatches?.length ?? 0) > 0 && (
+          <section className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 shadow-xs">
+            <h2 className="flex items-center gap-1.5 text-sm font-bold text-amber-950">
+              <PauseCircle className="h-4 w-4 text-amber-700" />
+              Unfinished Matches ({session.pausedMatches!.length})
+            </h2>
+            <p className="mt-0.5 text-xs text-amber-800">
+              Saved with their temporary scores. Record them into match history
+              or resume play to finish them.
+            </p>
+            <ul className="mt-3 space-y-2">
+              {session.pausedMatches!.map((pm) => {
+                const nameOf = (id: string) =>
+                  playerById.get(id)?.name ?? 'Unknown';
+                return (
+                  <li
+                    key={pm.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-bold text-stone-900">
+                        {pm.teamA.map(nameOf).join(' & ')}{' '}
+                        <span className="text-xs font-black text-stone-400">
+                          vs
+                        </span>{' '}
+                        {pm.teamB.map(nameOf).join(' & ')}
+                      </div>
+                      <div className="mt-1 flex items-center gap-2 text-xs">
+                        <span className="rounded-md bg-emerald-950 px-2 py-0.5 font-mono font-black text-lime-300">
+                          {pm.liveScore.gamesA} – {pm.liveScore.gamesB}
+                        </span>
+                        <span className="font-mono font-bold text-stone-600">
+                          {formatLivePointLabel(pm.liveScore)}
+                        </span>
+                        <span className="text-stone-400">· {pm.courtName}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {onCompletePausedMatch && (
+                        <button
+                          type="button"
+                          onClick={() => onCompletePausedMatch(pm.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-900 px-3 py-1.5 text-xs font-bold text-lime-200 hover:bg-emerald-800"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Record Temp Score
+                        </button>
+                      )}
+                      {onDiscardPausedMatch && (
+                        <button
+                          type="button"
+                          onClick={() => onDiscardPausedMatch(pm.id)}
+                          title="Discard unfinished match"
+                          className="rounded-lg border border-stone-200 bg-white p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+
         {/* Match Log (Editable scores) */}
         <section>
           <HistoryPanel
@@ -461,27 +535,23 @@ export function SessionResultsView({
           />
         </section>
 
-        {/* Start New Session Actions */}
+        {/* Start New Session Action */}
         <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
-          <h2 className="text-sm font-bold text-stone-900">Ready for Another Session?</h2>
-          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => onNewSession(true)}
-              className="flex items-center justify-center gap-2 rounded-xl bg-emerald-900 px-4 py-3 text-sm font-bold text-lime-200 transition hover:bg-emerald-800"
-            >
-              <Users className="h-4 w-4" />
-              New Session (Keep Players)
-            </button>
-            <button
-              type="button"
-              onClick={() => onNewSession(false)}
-              className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm font-bold text-stone-700 transition hover:bg-stone-100"
-            >
-              <RotateCcw className="h-4 w-4" />
-              Start Fresh (Clear Roster)
-            </button>
-          </div>
+          <h2 className="text-sm font-bold text-stone-900">
+            Ready for Another Session?
+          </h2>
+          <p className="mt-1 text-xs text-stone-500">
+            Starts with a fresh roster — previous players will appear as
+            suggestions while you type.
+          </p>
+          <button
+            type="button"
+            onClick={onNewSession}
+            className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-900 px-4 py-3 text-sm font-bold text-lime-200 transition hover:bg-emerald-800"
+          >
+            <PlusCircle className="h-4 w-4" />
+            Start New Session
+          </button>
         </section>
       </main>
     </div>

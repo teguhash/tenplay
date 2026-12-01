@@ -38,7 +38,6 @@ interface DataTransferModalProps {
     replaceCurrent: boolean,
   ) => void;
   onViewArchivedSession: (session: Session) => void;
-  onReusePlayers: (playerNames: string[]) => void;
   onDeleteArchivedSession: (sessionId: string) => void;
 }
 
@@ -53,7 +52,6 @@ export function DataTransferModal({
   onImportSessionToArchive,
   onImportBackup,
   onViewArchivedSession,
-  onReusePlayers,
   onDeleteArchivedSession,
 }: DataTransferModalProps) {
   const [tab, setTab] = useState<'transfer' | 'past'>(initialTab);
@@ -479,10 +477,6 @@ export function DataTransferModal({
               sessions={archive}
               onViewSession={(s) => {
                 onViewArchivedSession(s);
-                onClose();
-              }}
-              onReusePlayers={(names) => {
-                onReusePlayers(names);
                 onClose();
               }}
               onExportSession={handleExportSingleArchived}

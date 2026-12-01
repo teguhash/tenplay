@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeftRight,
   FileJson,
@@ -22,9 +22,10 @@ import type {
 } from '../types';
 import { PastSessionsList } from './PastSessionsList';
 import { TenplayLogo } from './TenplayLogo';
+import { PlayerSuggestInput } from './PlayerSuggestInput';
 
 interface SetupScreenProps {
-  initialPlayers?: string[];
+  knownPlayerNames: string[];
   archive: Session[];
   onStart: (config: SetupConfig) => void;
   onOpenTransfer: (tab?: 'transfer' | 'past') => void;
@@ -34,7 +35,7 @@ interface SetupScreenProps {
 }
 
 export function SetupScreen({
-  initialPlayers = [],
+  knownPlayerNames,
   archive,
   onStart,
   onOpenTransfer,
@@ -46,15 +47,9 @@ export function SetupScreen({
   const [partnerMode, setPartnerMode] = useState<PartnerMode>('random');
   const [courtFlow, setCourtFlow] = useState<CourtFlowMode>('independent');
   const [courtNames, setCourtNames] = useState<string[]>(['Court 1']);
-  const [playerNames, setPlayerNames] = useState<string[]>(initialPlayers);
+  const [playerNames, setPlayerNames] = useState<string[]>([]);
   const [playerInput, setPlayerInput] = useState('');
   const [selectedSwapIdx, setSelectedSwapIdx] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (initialPlayers.length > 0) {
-      setPlayerNames(initialPlayers);
-    }
-  }, [initialPlayers]);
 
   const minPlayers = mode === 'doubles' ? 4 : 2;
   const isFixedDoubles = mode === 'doubles' && partnerMode === 'fixed';
@@ -382,12 +377,20 @@ export function SetupScreen({
           </div>
 
           <form onSubmit={handleAddPlayers} className="mt-3 flex gap-2">
-            <input
-              type="text"
+            <PlayerSuggestInput
               value={playerInput}
-              onChange={(e) => setPlayerInput(e.target.value)}
-              placeholder="e.g. Alex, Sam, Maya, Leo"
-              className="min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-700 focus:outline-none"
+              onChange={setPlayerInput}
+              knownNames={knownPlayerNames}
+              excludeNames={playerNames}
+              allowCommaList
+              onSelectDirect={(name) =>
+                setPlayerNames((prev) => [...prev, name])
+              }
+              placeholder={
+                knownPlayerNames.length > 0
+                  ? 'Type player name (past players appear as suggestions)'
+                  : 'e.g. Alex, Sam, Maya, Leo'
+              }
             />
             <button
               type="submit"
@@ -529,10 +532,6 @@ export function SetupScreen({
             <PastSessionsList
               sessions={archive}
               onViewSession={onViewArchivedSession}
-              onReusePlayers={(names) => {
-                setPlayerNames(names);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
               onExportSession={onExportArchivedSession}
               onDeleteSession={onDeleteArchivedSession}
             />
