@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   FileJson,
+  Home,
   Medal,
   PauseCircle,
   PlusCircle,
@@ -26,6 +27,7 @@ import { HistoryPanel } from './HistoryPanel';
 interface SessionResultsViewProps {
   session: Session;
   isArchivedView?: boolean;
+  onGoHome: () => void;
   onBackOrResume: () => void;
   onNewSession: () => void;
   onExportJson: () => void;
@@ -50,6 +52,7 @@ function formatSessionDuration(startMs: number, endMs: number): string {
 export function SessionResultsView({
   session,
   isArchivedView = false,
+  onGoHome,
   onBackOrResume,
   onNewSession,
   onExportJson,
@@ -144,11 +147,19 @@ export function SessionResultsView({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={onGoHome}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3.5 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
+              >
+                <Home className="h-3.5 w-3.5 text-lime-300" />
+                Home
+              </button>
+              <button
+                type="button"
                 onClick={onBackOrResume}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3.5 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
-                {isArchivedView ? 'Back' : 'Resume Play'}
+                {isArchivedView ? 'Past Sessions' : 'Resume Play'}
               </button>
               <button
                 type="button"
@@ -542,23 +553,33 @@ export function SessionResultsView({
           />
         </section>
 
-        {/* Start New Session Action */}
+        {/* Bottom Navigation Actions */}
         <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
           <h2 className="text-sm font-bold text-stone-900">
-            Ready for Another Session?
+            What&apos;s Next?
           </h2>
           <p className="mt-1 text-xs text-stone-500">
-            Starts with a fresh roster — previous players will appear as
-            suggestions while you type.
+            Return to the home page or start a fresh session — previous players
+            will appear as suggestions while you type.
           </p>
-          <button
-            type="button"
-            onClick={onNewSession}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-900 px-4 py-3 text-sm font-bold text-lime-200 transition hover:bg-emerald-800"
-          >
-            <PlusCircle className="h-4 w-4" />
-            Start New Session
-          </button>
+          <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm font-bold text-stone-800 transition hover:bg-stone-100"
+            >
+              <Home className="h-4 w-4 text-emerald-800" />
+              Back to Home
+            </button>
+            <button
+              type="button"
+              onClick={onNewSession}
+              className="flex items-center justify-center gap-2 rounded-xl bg-emerald-900 px-4 py-3 text-sm font-bold text-lime-200 transition hover:bg-emerald-800"
+            >
+              <PlusCircle className="h-4 w-4" />
+              Start New Session
+            </button>
+          </div>
         </section>
       </main>
     </div>

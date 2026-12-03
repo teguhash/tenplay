@@ -52,13 +52,20 @@ import {
   triggerJsonDownload,
   type TenplayExportPayload,
 } from './engine/transfer';
+import { HomePage } from './components/HomePage';
+import { PastSessionsPage } from './components/PastSessionsPage';
 import { SetupScreen } from './components/SetupScreen';
 import { SessionView } from './components/SessionView';
 import { SessionResultsView } from './components/SessionResultsView';
 import { DataTransferModal } from './components/DataTransferModal';
 
+type AppScreen = 'home' | 'setup' | 'past' | 'session';
+
 export function App() {
   const [session, setSession] = useState<Session | null>(() => loadSession());
+  const [screen, setScreen] = useState<AppScreen>(() =>
+    loadSession() ? 'session' : 'home',
+  );
   const [archive, setArchive] = useState<Session[]>(() => loadArchive());
   const [savedKnownPlayers, setSavedKnownPlayers] = useState<string[]>(() =>
     loadKnownPlayers(),
@@ -132,10 +139,17 @@ export function App() {
   };
 
   const handleStartSession = (config: SetupConfig) => {
+    if (session) {
+      rememberNames(session.players.map((p) => p.name));
+      if (session.matchHistory.length > 0) {
+        setArchive((prev) => upsertArchivedSession(prev, session));
+      }
+    }
     const created = createSession(config, { autoAssign: true });
     rememberNames(created.players.map((p) => p.name));
     setSession(created);
     setViewingArchivedId(null);
+    setScreen('session');
   };
 
   const handleFinishSession = () => {
@@ -146,6 +160,21 @@ export function App() {
     if (finished.matchHistory.length > 0) {
       setArchive((prev) => upsertArchivedSession(prev, finished));
     }
+    setScreen('session');
+  };
+
+  const handleGoHomeFromFinished = () => {
+    if (session) {
+      rememberNames(session.players.map((p) => p.name));
+      if (session.matchHistory.length > 0) {
+        setArchive((prev) => upsertArchivedSession(prev, session));
+      }
+      if (session.status === 'finished') {
+        setSession(null);
+      }
+    }
+    setViewingArchivedId(null);
+    setScreen('home');
   };
 
   const handleNewSession = () => {
@@ -154,9 +183,12 @@ export function App() {
       if (session.matchHistory.length > 0) {
         setArchive((prev) => upsertArchivedSession(prev, session));
       }
+      if (session.status === 'finished') {
+        setSession(null);
+      }
     }
     setViewingArchivedId(null);
-    setSession(null);
+    setScreen('setup');
   };
 
   const handleAddPlayer = (name: string) => {
@@ -286,6 +318,7 @@ export function App() {
     }
     setViewingArchivedId(null);
     setSession(imported);
+    setScreen('session');
     if (imported.status === 'finished' && imported.matchHistory.length > 0) {
       setArchive((prev) => upsertArchivedSession(prev, imported));
     }
@@ -329,6 +362,7 @@ export function App() {
     if (replaceCurrent && backupCurrent) {
       setViewingArchivedId(null);
       setSession(backupCurrent);
+      setScreen('session');
     }
   };
 
@@ -350,7 +384,14 @@ export function App() {
       <SessionResultsView
         session={viewingArchivedSession}
         isArchivedView
-        onBackOrResume={() => setViewingArchivedId(null)}
+        onGoHome={() => {
+          setViewingArchivedId(null);
+          setScreen('home');
+        }}
+        onBackOrResume={() => {
+          setViewingArchivedId(null);
+          setScreen('past');
+        }}
         onNewSession={handleNewSession}
         onExportJson={() => handleExportSingleSession(viewingArchivedSession)}
         onOpenTransfer={openTransferModal}
@@ -372,22 +413,32 @@ export function App() {
         }
       />
     );
-  } else if (!session) {
+  } else if (screen === 'setup') {
     mainContent = (
       <SetupScreen
         knownPlayerNames={knownPlayerNames}
-        archive={archive}
         onStart={handleStartSession}
+        onBackHome={() => setScreen('home')}
         onOpenTransfer={openTransferModal}
-        onViewArchivedSession={(s) => setViewingArchivedId(s.id)}
-        onExportArchivedSession={handleExportSingleSession}
-        onDeleteArchivedSession={handleDeleteArchivedSession}
       />
     );
-  } else if (session.status === 'finished') {
+  } else if (screen === 'past') {
+    mainContent = (
+      <PastSessionsPage
+        sessions={archive}
+        onBackHome={() => setScreen('home')}
+        onStartNewSession={() => setScreen('setup')}
+        onViewSession={(s) => setViewingArchivedId(s.id)}
+        onExportSession={handleExportSingleSession}
+        onDeleteSession={handleDeleteArchivedSession}
+        onOpenTransfer={() => openTransferModal('transfer')}
+      />
+    );
+  } else if (screen === 'session' && session && session.status === 'finished') {
     mainContent = (
       <SessionResultsView
         session={session}
+        onGoHome={handleGoHomeFromFinished}
         onBackOrResume={() =>
           setSession((s) => (s ? reopenSession(s) : s))
         }
@@ -400,7 +451,7 @@ export function App() {
         onDiscardPausedMatch={handleDiscardCurrentPausedMatch}
       />
     );
-  } else {
+  } else if (screen === 'session' && session) {
     mainContent = (
       <SessionView
         session={session}
@@ -472,6 +523,17 @@ export function App() {
           setSession((s) => (s ? renameSession(s, newName) : s))
         }
         onOpenTransfer={openTransferModal}
+      />
+    );
+  } else {
+    mainContent = (
+      <HomePage
+        activeSession={session?.status === 'active' ? session : null}
+        archiveCount={archive.length}
+        onResumeActiveSession={() => setScreen('session')}
+        onStartNewSession={() => setScreen('setup')}
+        onOpenPastSessions={() => setScreen('past')}
+        onOpenTransfer={() => openTransferModal('transfer')}
       />
     );
   }

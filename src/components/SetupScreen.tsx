@@ -1,8 +1,8 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  ArrowLeft,
   ArrowLeftRight,
   FileJson,
-  History,
   Layers,
   Minus,
   Play,
@@ -17,31 +17,22 @@ import type {
   CourtFlowMode,
   MatchMode,
   PartnerMode,
-  Session,
   SetupConfig,
 } from '../types';
-import { PastSessionsList } from './PastSessionsList';
-import { TenplayLogo } from './TenplayLogo';
 import { PlayerSuggestInput } from './PlayerSuggestInput';
 
 interface SetupScreenProps {
   knownPlayerNames: string[];
-  archive: Session[];
   onStart: (config: SetupConfig) => void;
+  onBackHome: () => void;
   onOpenTransfer: (tab?: 'transfer' | 'past') => void;
-  onViewArchivedSession: (session: Session) => void;
-  onExportArchivedSession: (session: Session) => void;
-  onDeleteArchivedSession: (sessionId: string) => void;
 }
 
 export function SetupScreen({
   knownPlayerNames,
-  archive,
   onStart,
+  onBackHome,
   onOpenTransfer,
-  onViewArchivedSession,
-  onExportArchivedSession,
-  onDeleteArchivedSession,
 }: SetupScreenProps) {
   const [sessionName, setSessionName] = useState('');
   const [mode, setMode] = useState<MatchMode>('doubles');
@@ -146,16 +137,20 @@ export function SetupScreen({
 
   return (
     <div className="min-h-screen bg-stone-50 pb-16">
-      <header className="bg-emerald-950 text-white shadow-sm">
-        <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-5">
-          <div className="flex items-center gap-3">
-            <TenplayLogo className="h-11 w-11 shrink-0 rounded-2xl ring-1 ring-emerald-700/70 shadow-sm" />
-            <div>
-              <h1 className="text-xl font-bold tracking-tight">Tenplay</h1>
-              <p className="text-xs text-emerald-200">
-                Casual tennis match &amp; fair rotation helper
-              </p>
-            </div>
+      <header className="sticky top-0 z-20 bg-emerald-950 text-white shadow-sm">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-4">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Home
+            </button>
+            <h1 className="text-base font-bold tracking-tight">
+              New Session Setup
+            </h1>
           </div>
 
           <button
@@ -164,7 +159,8 @@ export function SetupScreen({
             className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-900 px-3 py-2 text-xs font-bold text-emerald-100 transition hover:bg-emerald-800"
           >
             <FileJson className="h-3.5 w-3.5 text-lime-300" />
-            Import / Backup
+            <span className="hidden sm:inline">Import / Backup</span>
+            <span className="sm:hidden">Import</span>
           </button>
         </div>
       </header>
@@ -536,31 +532,6 @@ export function SetupScreen({
           <Play className="h-5 w-5 fill-current" />
           Start Tennis Session
         </button>
-
-        {/* Past Sessions Archive */}
-        {archive.length > 0 && (
-          <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-xs">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-1.5 text-sm font-bold text-stone-900">
-                <History className="h-4 w-4 text-emerald-800" />
-                Past Sessions ({archive.length})
-              </h2>
-              <button
-                type="button"
-                onClick={() => onOpenTransfer('transfer')}
-                className="text-xs font-semibold text-emerald-800 hover:underline"
-              >
-                Export All / Import
-              </button>
-            </div>
-            <PastSessionsList
-              sessions={archive}
-              onViewSession={onViewArchivedSession}
-              onExportSession={onExportArchivedSession}
-              onDeleteSession={onDeleteArchivedSession}
-            />
-          </section>
-        )}
       </main>
     </div>
   );
