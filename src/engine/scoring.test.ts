@@ -6,6 +6,7 @@ import {
   formatLivePointLabel,
   resetLivePoints,
   setLivePointDirect,
+  stepDownTennisPoint,
   toggleLiveNoAd,
   undoLiveScore,
 } from './scoring';
@@ -85,6 +86,17 @@ describe('Live tennis scoring (0, 15, 30, 40, AD)', () => {
 
     s = adjustLiveGames(s, 'teamA', 2);
     expect(s.gamesA).toBe(3);
+
+    // Step down points cleanly (AD -> 40 -> 30 -> 15 -> 0)
+    s = setLivePointDirect(s, 'teamA', 'AD');
+    s = stepDownTennisPoint(s, 'teamA');
+    expect(s.pointsA).toBe('40');
+    s = stepDownTennisPoint(s, 'teamA');
+    expect(s.pointsA).toBe('30');
+    s = stepDownTennisPoint(s, 'teamA');
+    expect(s.pointsA).toBe('15');
+    s = stepDownTennisPoint(s, 'teamA');
+    expect(s.pointsA).toBe('0');
   });
 });
 

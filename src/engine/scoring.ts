@@ -129,6 +129,25 @@ export function setLivePointDirect(
   };
 }
 
+export function stepDownTennisPoint(
+  current: LiveMatchScore,
+  side: 'teamA' | 'teamB',
+): LiveMatchScore {
+  const pt = side === 'teamA' ? current.pointsA : current.pointsB;
+  switch (pt) {
+    case 'AD':
+      return setLivePointDirect(current, side, '40');
+    case '40':
+      return setLivePointDirect(current, side, '30');
+    case '30':
+      return setLivePointDirect(current, side, '15');
+    case '15':
+      return setLivePointDirect(current, side, '0');
+    default:
+      return current;
+  }
+}
+
 export function adjustLiveGames(
   current: LiveMatchScore,
   side: 'teamA' | 'teamB',
