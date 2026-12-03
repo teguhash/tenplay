@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
+    "posthog-js": "^1.456.7",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
