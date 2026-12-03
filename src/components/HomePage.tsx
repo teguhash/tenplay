@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import type { Session } from '../types';
 import { TenplayLogo } from './TenplayLogo';
+import { AddToHomeScreen } from './AddToHomeScreen';
 
 interface HomePageProps {
   activeSession: Session | null;
@@ -125,6 +126,9 @@ export function HomePage({
           </div>
           <ChevronRight className="h-5 w-5 shrink-0 text-stone-400 transition group-hover:translate-x-0.5 group-hover:text-emerald-800" />
         </button>
+
+        {/* Install prompt (hidden once installed or dismissed) */}
+        <AddToHomeScreen />
 
         {/* Tertiary Utility: Import / Backup */}
         <div className="pt-2 text-center">
