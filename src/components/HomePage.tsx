@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   ChevronRight,
   FileJson,
   History,
@@ -15,6 +16,7 @@ interface HomePageProps {
   onResumeActiveSession: () => void;
   onStartNewSession: () => void;
   onOpenPastSessions: () => void;
+  onOpenHowTo: () => void;
   onOpenTransfer: () => void;
 }
 
@@ -24,6 +26,7 @@ export function HomePage({
   onResumeActiveSession,
   onStartNewSession,
   onOpenPastSessions,
+  onOpenHowTo,
   onOpenTransfer,
 }: HomePageProps) {
   const activeModeSummary = activeSession
@@ -130,15 +133,23 @@ export function HomePage({
         {/* Install prompt (hidden once installed or dismissed) */}
         <AddToHomeScreen />
 
-        {/* Tertiary Utility: Import / Backup */}
-        <div className="pt-2 text-center">
+        {/* Tertiary Utilities: How to Use, Import / Backup */}
+        <div className="flex flex-wrap justify-center gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onOpenHowTo}
+            className="inline-flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-xs font-bold text-stone-700 transition hover:bg-stone-100"
+          >
+            <BookOpen className="h-4 w-4 text-emerald-800" />
+            How to Use
+          </button>
           <button
             type="button"
             onClick={onOpenTransfer}
             className="inline-flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-4 py-2.5 text-xs font-bold text-stone-700 transition hover:bg-stone-100"
           >
             <FileJson className="h-4 w-4 text-emerald-800" />
-            Import Session or Download Backup
+            Import / Backup
           </button>
         </div>
       </main>

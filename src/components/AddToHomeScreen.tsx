@@ -38,9 +38,9 @@ function isStandalone(): boolean {
   );
 }
 
-type Platform = 'ios' | 'android' | 'other';
+export type Platform = 'ios' | 'android' | 'other';
 
-function detectPlatform(): Platform {
+export function detectPlatform(): Platform {
   const ua = navigator.userAgent;
   const isIPadOS =
     navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
@@ -145,7 +145,7 @@ interface Step {
   text: ReactNode;
 }
 
-function InstallGuideModal({
+export function InstallGuideModal({
   platform,
   onClose,
 }: {

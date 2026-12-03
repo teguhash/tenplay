@@ -54,12 +54,13 @@ import {
 } from './engine/transfer';
 import { HomePage } from './components/HomePage';
 import { PastSessionsPage } from './components/PastSessionsPage';
+import { HowToPage } from './components/HowToPage';
 import { SetupScreen } from './components/SetupScreen';
 import { SessionView } from './components/SessionView';
 import { SessionResultsView } from './components/SessionResultsView';
 import { DataTransferModal } from './components/DataTransferModal';
 
-type AppScreen = 'home' | 'setup' | 'past' | 'session';
+type AppScreen = 'home' | 'setup' | 'past' | 'session' | 'howto';
 
 export function App() {
   const [session, setSession] = useState<Session | null>(() => loadSession());
@@ -422,6 +423,13 @@ export function App() {
         onOpenTransfer={openTransferModal}
       />
     );
+  } else if (screen === 'howto') {
+    mainContent = (
+      <HowToPage
+        onBackHome={() => setScreen('home')}
+        onStartNewSession={() => setScreen('setup')}
+      />
+    );
   } else if (screen === 'past') {
     mainContent = (
       <PastSessionsPage
@@ -533,6 +541,7 @@ export function App() {
         onResumeActiveSession={() => setScreen('session')}
         onStartNewSession={() => setScreen('setup')}
         onOpenPastSessions={() => setScreen('past')}
+        onOpenHowTo={() => setScreen('howto')}
         onOpenTransfer={() => openTransferModal('transfer')}
       />
     );
