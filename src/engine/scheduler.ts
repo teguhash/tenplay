@@ -1003,6 +1003,19 @@ export function createActiveMatchFromProposal(
   };
 }
 
+function syntheticClockStart(session: Session): number {
+  // Derive simulated timestamps from the session itself, not Date.now(), so every
+  // device forecasts the same order regardless of its clock.
+  let latest = session.createdAt ?? 0;
+  for (const c of session.courts) {
+    latest = Math.max(latest, c.currentMatch?.startedAt ?? 0);
+  }
+  for (const m of session.matchHistory) {
+    latest = Math.max(latest, m.startedAt ?? 0, m.completedAt ?? 0);
+  }
+  return latest + 1000;
+}
+
 function cloneForSimulation(session: Session): Session {
   return {
     ...session,
@@ -1054,7 +1067,7 @@ export function previewUpcomingMatches(
   const sim = cloneForSimulation(session);
   const realStats = computePlayerStats(session);
   const previews: UpcomingMatchPreview[] = [];
-  let syntheticClock = Date.now() + 1000;
+  let syntheticClock = syntheticClockStart(session);
 
   for (let order = 1; order <= count; order++) {
     let targetCourt = sim.courts.find((c) => c.currentMatch === null) ?? null;
@@ -1144,7 +1157,7 @@ export function previewUpcomingRounds(
 ): UpcomingRoundPreview[] {
   const sim = cloneForSimulation(session);
   const realStats = computePlayerStats(session);
-  let syntheticClock = Date.now() + 1000;
+  let syntheticClock = syntheticClockStart(session);
 
   // Complete any in-progress courts of the current round in the simulation
   const activeCourts = sim.courts

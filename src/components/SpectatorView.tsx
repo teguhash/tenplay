@@ -263,19 +263,27 @@ export function SpectatorView({
   const standings =
     isFixedDoubles && rankingView === 'pairs' ? pairRankings : playerRankings;
 
+  // Prefer the host's own forecast so Up Next always matches the host screen,
+  // even if this device runs a different app build. Older hosts don't send it.
+  const shared = session?.sharedUpcoming;
+  const hasShared =
+    !!shared && Array.isArray(shared.matches) && Array.isArray(shared.rounds);
+
   const upcomingMatches = useMemo(() => {
     if (!session || session.status === 'finished' || session.courtFlow !== 'independent') {
       return [];
     }
+    if (hasShared) return shared!.matches;
     return previewUpcomingMatches(session, 4);
-  }, [session]);
+  }, [session, shared, hasShared]);
 
   const upcomingRounds = useMemo(() => {
     if (!session || session.status === 'finished' || session.courtFlow !== 'synchronized') {
       return [];
     }
+    if (hasShared) return shared!.rounds;
     return previewUpcomingRounds(session, 3);
-  }, [session]);
+  }, [session, shared, hasShared]);
 
   const waitingPlayers = useMemo(() => {
     if (!session || session.status === 'finished') return [];
