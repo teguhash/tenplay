@@ -1,80 +1,34 @@
 import { DurableObject } from 'cloudflare:workers';
+import {
+  buildCorsHeaders,
+  DEFAULT_FAILED_AUTH_LIMIT,
+  DEFAULT_FAILED_AUTH_WINDOW_MS,
+  DEFAULT_WRITE_LIMIT,
+  DEFAULT_WRITE_WINDOW_MS,
+  extractBearerSecret,
+  hashSecret,
+  isOriginAllowed,
+  MAX_PAYLOAD_BYTES,
+  parseSharePath,
+  resolveMaxViewers,
+  resolveOriginPolicy,
+  ROOM_TTL_MS,
+  SlidingWindowRateLimiter,
+  timingSafeEqualHex,
+  type OriginPolicy,
+} from './security';
 
 export interface Env {
   SESSION_ROOMS: DurableObjectNamespace<SessionRoom>;
-}
-
-const SHARE_ID_PATTERN = /^[a-zA-Z0-9_-]{6,32}$/;
-const MAX_PAYLOAD_BYTES = 256 * 1024;
-const MIN_SECRET_LENGTH = 16;
-const ROOM_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours of inactivity
-
-type ParsedRoute =
-  | { kind: 'health' }
-  | { kind: 'session'; shareId: string }
-  | { kind: 'ws'; shareId: string }
-  | { kind: 'not_found' };
-
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-  'Access-Control-Max-Age': '86400',
-};
-
-function isValidShareId(shareId: string): boolean {
-  return SHARE_ID_PATTERN.test(shareId);
-}
-
-function parseSharePath(pathname: string): ParsedRoute {
-  const normalized = pathname.replace(/\/+$/, '') || '/';
-  if (normalized === '/' || normalized === '/health') {
-    return { kind: 'health' };
-  }
-  const parts = normalized.split('/').filter(Boolean);
-  if (parts[0] === 'sessions' && parts.length === 2 && isValidShareId(parts[1])) {
-    return { kind: 'session', shareId: parts[1] };
-  }
-  if (
-    parts[0] === 'sessions' &&
-    parts.length === 3 &&
-    parts[2] === 'ws' &&
-    isValidShareId(parts[1])
-  ) {
-    return { kind: 'ws', shareId: parts[1] };
-  }
-  return { kind: 'not_found' };
-}
-
-function extractBearerSecret(request: Request): string | null {
-  const header = request.headers.get('Authorization');
-  if (!header) return null;
-  const match = /^Bearer\s+([^\s]+)$/i.exec(header.trim());
-  if (!match) return null;
-  const token = match[1];
-  return token.length >= MIN_SECRET_LENGTH ? token : null;
-}
-
-async function hashSecret(secret: string): Promise<string> {
-  const bytes = new TextEncoder().encode(secret);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function timingSafeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
+  ALLOWED_ORIGINS?: string;
+  ALLOW_LOCALHOST_ORIGINS?: string;
+  MAX_VIEWERS_PER_ROOM?: string;
 }
 
 function jsonResponse(
   body: unknown,
-  status = 200,
+  status: number,
+  corsHeaders: Record<string, string>,
   extraHeaders?: Record<string, string>,
 ): Response {
   return new Response(JSON.stringify(body), {
@@ -82,10 +36,25 @@ function jsonResponse(
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      ...CORS_HEADERS,
+      ...corsHeaders,
       ...extraHeaders,
     },
   });
+}
+
+function checkBrowserOrigin(
+  request: Request,
+  policy: OriginPolicy,
+): { ok: true; corsHeaders: Record<string, string> } | { ok: false; response: Response } {
+  const origin = request.headers.get('Origin');
+  const corsHeaders = buildCorsHeaders(origin, policy);
+  if (origin && !isOriginAllowed(origin, policy)) {
+    return {
+      ok: false,
+      response: jsonResponse({ error: 'Origin not allowed.' }, 403, corsHeaders),
+    };
+  }
+  return { ok: true, corsHeaders };
 }
 
 interface StoredRoomRow {
@@ -99,6 +68,14 @@ interface StoredRoomRow {
 
 export class SessionRoom extends DurableObject<Env> {
   private sql: SqlStorage;
+  private writeLimiter = new SlidingWindowRateLimiter(
+    DEFAULT_WRITE_LIMIT,
+    DEFAULT_WRITE_WINDOW_MS,
+  );
+  private failedAuthLimiter = new SlidingWindowRateLimiter(
+    DEFAULT_FAILED_AUTH_LIMIT,
+    DEFAULT_FAILED_AUTH_WINDOW_MS,
+  );
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -190,12 +167,27 @@ export class SessionRoom extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const policy = resolveOriginPolicy(this.env);
+    const corsHeaders = buildCorsHeaders(request.headers.get('Origin'), policy);
     const url = new URL(request.url);
     const route = parseSharePath(url.pathname);
 
     if (route.kind === 'ws') {
+      const originCheck = checkBrowserOrigin(request, policy);
+      if (!originCheck.ok) return originCheck.response;
+
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
-        return jsonResponse({ error: 'Expected WebSocket upgrade' }, 426);
+        return jsonResponse({ error: 'Expected WebSocket upgrade' }, 426, corsHeaders);
+      }
+
+      const maxViewers = resolveMaxViewers(this.env.MAX_VIEWERS_PER_ROOM);
+      if (this.getViewerCount() >= maxViewers) {
+        return jsonResponse(
+          { error: 'Room has reached the maximum number of live viewers.' },
+          429,
+          corsHeaders,
+          { 'Retry-After': '30' },
+        );
       }
 
       const pair = new WebSocketPair();
@@ -215,40 +207,68 @@ export class SessionRoom extends DurableObject<Env> {
     }
 
     if (route.kind !== 'session') {
-      return jsonResponse({ error: 'Not found' }, 404);
+      return jsonResponse({ error: 'Not found' }, 404, corsHeaders);
     }
 
     if (request.method === 'GET') {
       const row = this.loadRow();
       if (!row) {
-        return jsonResponse({ error: 'Shared session not found or expired.' }, 404);
+        return jsonResponse(
+          { error: 'Shared session not found or expired.' },
+          404,
+          corsHeaders,
+        );
       }
-      return jsonResponse({
-        shareId: row.share_id,
-        updatedAt: row.updated_at,
-        revision: row.revision,
-        viewers: this.getViewerCount(),
-        session: JSON.parse(row.session_json),
-      });
+      return jsonResponse(
+        {
+          shareId: row.share_id,
+          updatedAt: row.updated_at,
+          revision: row.revision,
+          viewers: this.getViewerCount(),
+          session: JSON.parse(row.session_json),
+        },
+        200,
+        corsHeaders,
+      );
     }
 
     if (request.method === 'PUT') {
+      const originCheck = checkBrowserOrigin(request, policy);
+      if (!originCheck.ok) return originCheck.response;
+
       const secret = extractBearerSecret(request);
       if (!secret) {
-        return jsonResponse({ error: 'Missing or invalid write secret.' }, 401);
+        const failed = this.failedAuthLimiter.consume();
+        if (!failed.allowed) {
+          return jsonResponse(
+            { error: 'Too many invalid authentication attempts.' },
+            429,
+            corsHeaders,
+            { 'Retry-After': String(failed.retryAfterSeconds) },
+          );
+        }
+        return jsonResponse(
+          { error: 'Missing or invalid write secret.' },
+          401,
+          corsHeaders,
+        );
       }
 
       const rawBody = await request.text();
       const byteLength = new TextEncoder().encode(rawBody).byteLength;
       if (byteLength > MAX_PAYLOAD_BYTES) {
-        return jsonResponse({ error: 'Session payload exceeds size limit.' }, 413);
+        return jsonResponse(
+          { error: 'Session payload exceeds size limit.' },
+          413,
+          corsHeaders,
+        );
       }
 
       let parsed: unknown;
       try {
         parsed = JSON.parse(rawBody);
       } catch {
-        return jsonResponse({ error: 'Invalid JSON payload.' }, 400);
+        return jsonResponse({ error: 'Invalid JSON payload.' }, 400, corsHeaders);
       }
 
       const session =
@@ -256,7 +276,7 @@ export class SessionRoom extends DurableObject<Env> {
           ? (parsed as { session: unknown }).session
           : null;
       if (!session || typeof session !== 'object') {
-        return jsonResponse({ error: 'Missing session object.' }, 400);
+        return jsonResponse({ error: 'Missing session object.' }, 400, corsHeaders);
       }
 
       const secretHash = await hashSecret(secret);
@@ -264,7 +284,26 @@ export class SessionRoom extends DurableObject<Env> {
       const now = Date.now();
 
       if (existing && !timingSafeEqualHex(existing.secret_hash, secretHash)) {
-        return jsonResponse({ error: 'Write secret mismatch.' }, 403);
+        const failed = this.failedAuthLimiter.consume(now);
+        if (!failed.allowed) {
+          return jsonResponse(
+            { error: 'Too many invalid authentication attempts.' },
+            429,
+            corsHeaders,
+            { 'Retry-After': String(failed.retryAfterSeconds) },
+          );
+        }
+        return jsonResponse({ error: 'Write secret mismatch.' }, 403, corsHeaders);
+      }
+
+      const rate = this.writeLimiter.consume(now);
+      if (!rate.allowed) {
+        return jsonResponse(
+          { error: 'Too many updates. Please wait a moment and try again.' },
+          429,
+          corsHeaders,
+          { 'Retry-After': String(rate.retryAfterSeconds) },
+        );
       }
 
       const nextRevision = existing ? existing.revision + 1 : 1;
@@ -298,39 +337,68 @@ export class SessionRoom extends DurableObject<Env> {
 
       this.broadcast(this.buildSnapshotPayload(updatedRow));
 
-      return jsonResponse({
-        ok: true,
-        shareId: route.shareId,
-        updatedAt: now,
-        revision: nextRevision,
-        viewers: this.getViewerCount(),
-      });
+      return jsonResponse(
+        {
+          ok: true,
+          shareId: route.shareId,
+          updatedAt: now,
+          revision: nextRevision,
+          viewers: this.getViewerCount(),
+        },
+        200,
+        corsHeaders,
+      );
     }
 
     if (request.method === 'DELETE') {
+      const originCheck = checkBrowserOrigin(request, policy);
+      if (!originCheck.ok) return originCheck.response;
+
       const secret = extractBearerSecret(request);
       if (!secret) {
-        return jsonResponse({ error: 'Missing or invalid write secret.' }, 401);
+        const failed = this.failedAuthLimiter.consume();
+        if (!failed.allowed) {
+          return jsonResponse(
+            { error: 'Too many invalid authentication attempts.' },
+            429,
+            corsHeaders,
+            { 'Retry-After': String(failed.retryAfterSeconds) },
+          );
+        }
+        return jsonResponse(
+          { error: 'Missing or invalid write secret.' },
+          401,
+          corsHeaders,
+        );
       }
 
       const existing = this.loadRow();
       if (!existing) {
-        return jsonResponse({ ok: true, deleted: false });
+        return jsonResponse({ ok: true, deleted: false }, 200, corsHeaders);
       }
 
       const secretHash = await hashSecret(secret);
       if (!timingSafeEqualHex(existing.secret_hash, secretHash)) {
-        return jsonResponse({ error: 'Write secret mismatch.' }, 403);
+        const failed = this.failedAuthLimiter.consume();
+        if (!failed.allowed) {
+          return jsonResponse(
+            { error: 'Too many invalid authentication attempts.' },
+            429,
+            corsHeaders,
+            { 'Retry-After': String(failed.retryAfterSeconds) },
+          );
+        }
+        return jsonResponse({ error: 'Write secret mismatch.' }, 403, corsHeaders);
       }
 
       await this.closeAllSockets('stopped');
       this.sql.exec('DELETE FROM room_state WHERE id = 1');
       await this.ctx.storage.deleteAlarm();
 
-      return jsonResponse({ ok: true, deleted: true });
+      return jsonResponse({ ok: true, deleted: true }, 200, corsHeaders);
     }
 
-    return jsonResponse({ error: 'Method not allowed' }, 405);
+    return jsonResponse({ error: 'Method not allowed' }, 405, corsHeaders);
   }
 
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
@@ -369,19 +437,37 @@ export class SessionRoom extends DurableObject<Env> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const policy = resolveOriginPolicy(env);
+    const origin = request.headers.get('Origin');
+    const corsHeaders = buildCorsHeaders(origin, policy);
+
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      if (origin && !isOriginAllowed(origin, policy)) {
+        return jsonResponse({ error: 'Origin not allowed.' }, 403, corsHeaders);
+      }
+      return new Response(null, { status: 204, headers: corsHeaders });
     }
 
     const url = new URL(request.url);
     const route = parseSharePath(url.pathname);
 
     if (route.kind === 'health') {
-      return jsonResponse({ ok: true, service: 'tenplay-live' });
+      return jsonResponse({ ok: true, service: 'tenplay-live' }, 200, corsHeaders);
     }
 
     if (route.kind === 'not_found') {
-      return jsonResponse({ error: 'Not found' }, 404);
+      return jsonResponse({ error: 'Not found' }, 404, corsHeaders);
+    }
+
+    // Fail closed at the edge before waking a Durable Object for disallowed browser origins
+    if (
+      (request.method === 'PUT' ||
+        request.method === 'DELETE' ||
+        route.kind === 'ws') &&
+      origin &&
+      !isOriginAllowed(origin, policy)
+    ) {
+      return jsonResponse({ error: 'Origin not allowed.' }, 403, corsHeaders);
     }
 
     const id = env.SESSION_ROOMS.idFromName(route.shareId);
