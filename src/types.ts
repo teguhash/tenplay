@@ -78,6 +78,11 @@ export interface ActiveMatch {
    * Live / temporary tennis score tracked while the match is in progress.
    */
   liveScore?: LiveMatchScore;
+  /**
+   * Player groups (see getGroupKey) this court was rerolled away from, so repeated
+   * rerolls keep offering new sets of players instead of bouncing back.
+   */
+  rerolledAwayGroups?: string[];
 }
 
 export interface PausedMatch {

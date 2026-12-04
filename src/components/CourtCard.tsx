@@ -44,6 +44,7 @@ import {
   getSessionClubs,
   playersRequiredForMode,
 } from '../engine/stats';
+import { getGroupKey } from '../engine/scheduler';
 
 interface CourtCardProps {
   session: Session;
@@ -111,8 +112,24 @@ export function CourtCard({
   const [swappingPlayerId, setSwappingPlayerId] = useState<string | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
   const [draftName, setDraftName] = useState(court.name);
+  const [rerollFromGroup, setRerollFromGroup] = useState<string | null>(null);
+  const [showSamePlayersNote, setShowSamePlayersNote] = useState(false);
 
   const match = court.currentMatch;
+  const matchGroupKey = match ? getGroupKey([...match.teamA, ...match.teamB]) : null;
+
+  // After a reroll, tell the user when fairness forced the same players back.
+  useEffect(() => {
+    if (rerollFromGroup === null) return;
+    setRerollFromGroup(null);
+    if (matchGroupKey !== rerollFromGroup) {
+      setShowSamePlayersNote(false);
+      return;
+    }
+    setShowSamePlayersNote(true);
+    const id = window.setTimeout(() => setShowSamePlayersNote(false), 4000);
+    return () => window.clearTimeout(id);
+  }, [match?.id]);
   const courtMode = getCourtMode(session, court.id);
   const clubs = getSessionClubs(session);
   const liveScore = match?.liveScore ?? createInitialLiveScore();
@@ -820,7 +837,10 @@ export function CourtCard({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onReroll(court.id)}
+                    onClick={() => {
+                      setRerollFromGroup(matchGroupKey);
+                      onReroll(court.id);
+                    }}
                     title="Reroll lineup"
                     className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-bold text-stone-700 transition hover:bg-stone-100"
                   >
@@ -837,6 +857,13 @@ export function CourtCard({
                     Cancel
                   </button>
                 </div>
+
+                {showSamePlayersNote && (
+                  <p className="text-center text-xs text-stone-500" role="status">
+                    Same players kept: nobody waiting has played as few games.
+                    Teams reshuffled.
+                  </p>
+                )}
 
                 <button
                   type="button"

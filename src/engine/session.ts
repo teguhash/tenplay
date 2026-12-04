@@ -16,6 +16,7 @@ import type {
 } from '../types';
 import {
   createActiveMatchFromProposal,
+  getGroupKey,
   getNextMatchStep,
   hashSeed,
   makeSeededRng,
@@ -708,12 +709,22 @@ export function rerollCourt(
   if (!proposal) return session;
 
   const now = options?.now ?? Date.now();
-  const newMatch = createActiveMatchFromProposal(
-    proposal,
-    createId('m'),
-    now,
-    court.currentMatch.roundNumber,
-  );
+  const previousGroupKey = getGroupKey([
+    ...court.currentMatch.teamA,
+    ...court.currentMatch.teamB,
+  ]);
+  const rerolledAwayGroups = [
+    ...new Set([...(court.currentMatch.rerolledAwayGroups ?? []), previousGroupKey]),
+  ];
+  const newMatch: ActiveMatch = {
+    ...createActiveMatchFromProposal(
+      proposal,
+      createId('m'),
+      now,
+      court.currentMatch.roundNumber,
+    ),
+    rerolledAwayGroups,
+  };
 
   return {
     ...session,

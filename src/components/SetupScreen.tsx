@@ -266,6 +266,17 @@ export function SetupScreen({
   const totalSparringPlayers = clubAPlayers.length + clubBPlayers.length;
   const allSparringNames = [...clubAPlayers, ...clubBPlayers];
 
+  // Every player is on court at once, so in Independent Courts a finished court can
+  // only re-pick the same players it just had. Synchronized Rounds mixes them.
+  const playersPerCourt = mode === 'doubles' ? 4 : 2;
+  const setupPlayerCount = isSparring ? totalSparringPlayers : playerNames.length;
+  const everyoneOnCourt = isSparring
+    ? clubAPlayers.length === courtNames.length * minPerClub &&
+      clubBPlayers.length === courtNames.length * minPerClub
+    : playerNames.length === courtNames.length * playersPerCourt;
+  const suggestSynchronized =
+    courtFlow === 'independent' && courtNames.length >= 2 && everyoneOnCourt;
+
   return (
     <div className="min-h-screen bg-stone-50 pb-16">
       <header className="sticky top-0 z-20 bg-emerald-950 text-white shadow-sm">
@@ -944,6 +955,29 @@ export function SetupScreen({
                 ? `Note: With ${clubAPlayers.length} vs ${clubBPlayers.length} players in ${mode}, up to ${maxSimultaneousCourts} court${maxSimultaneousCourts === 1 ? '' : 's'} can play at once; extra courts will stay ready as more players join.`
                 : `Note: With ${playerNames.length} players in ${mode}, up to ${maxSimultaneousCourts} court${maxSimultaneousCourts === 1 ? '' : 's'} can play at once; extra courts will stay ready as more players join.`}
             </p>
+          )}
+
+          {canStart && suggestSynchronized && (
+            <div
+              role="status"
+              className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900"
+            >
+              <p>
+                <span className="font-bold">Tip:</span> With {setupPlayerCount}{' '}
+                players on {courtNames.length} courts, everyone plays at once. In
+                Independent Courts, each court will keep getting the same{' '}
+                {playersPerCourt} players. Synchronized Rounds mixes players
+                across courts every round.
+              </p>
+              <button
+                type="button"
+                onClick={() => setCourtFlow('synchronized')}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-900 px-3 py-1.5 text-xs font-bold text-amber-50 transition hover:bg-amber-800"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Switch to Synchronized Rounds
+              </button>
+            </div>
           )}
         </section>
 

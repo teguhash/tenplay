@@ -60,7 +60,7 @@ function shuffleWithRng<T>(items: T[], rng: Rng): T[] {
 }
 
 /**
- * Selects `count` player IDs prioritizing:
+ * Selects `count` player IDs prioritizing (used by sparring sessions):
  * 1. Fewest effectiveGames (equal-rate fairness)
  * 2. Longest rest (lowest lastPlayedSeq)
  * 3. Random tie-breaker
@@ -93,6 +93,160 @@ function selectFairPlayers(
   });
 
   return decorated.slice(0, count).map((d) => d.id);
+}
+
+/** Order-independent key for a set of players (e.g. the 4 players of a doubles match). */
+export function getGroupKey(playerIds: string[]): string {
+  return [...playerIds].sort().join('|');
+}
+
+/** Per prior shared match (as partners or opponents) between two players in a group. */
+const GROUP_REPEAT_PENALTY = 50;
+/** Per player who also played the most recently completed match. */
+const BACK_TO_BACK_PENALTY = 20;
+/** A group the court was already rerolled away from. */
+const REROLLED_GROUP_PENALTY = 10000;
+/** The group currently on the court being rerolled (worse than any rerolled-away group). */
+const CURRENT_GROUP_PENALTY = 20000;
+/** Upper bound on candidate groups scored per selection. */
+const MAX_GROUP_CANDIDATES = 3000;
+
+function sharedMatchCount(
+  a: string,
+  b: string,
+  stats: Record<string, PlayerStats>,
+): number {
+  return (stats[a]?.partnerCounts[b] ?? 0) + (stats[a]?.opponentCounts[b] ?? 0);
+}
+
+function groupRepeatCost(
+  group: string[],
+  stats: Record<string, PlayerStats>,
+): number {
+  let cost = 0;
+  for (let i = 0; i < group.length; i++) {
+    for (let j = i + 1; j < group.length; j++) {
+      cost += sharedMatchCount(group[i], group[j], stats) * GROUP_REPEAT_PENALTY;
+    }
+  }
+  return cost;
+}
+
+/** n choose k, or Infinity once it exceeds MAX_GROUP_CANDIDATES. */
+function boundedBinomial(n: number, k: number): number {
+  if (k < 0 || k > n) return 0;
+  let result = 1;
+  for (let i = 1; i <= k; i++) {
+    result = (result * (n - k + i)) / i;
+    if (result > MAX_GROUP_CANDIDATES) return Infinity;
+  }
+  return Math.round(result);
+}
+
+function allCombinations<T>(items: T[], k: number): T[][] {
+  const out: T[][] = [];
+  const pick: T[] = [];
+  const walk = (start: number) => {
+    if (pick.length === k) {
+      out.push([...pick]);
+      return;
+    }
+    for (let i = start; i <= items.length - (k - pick.length); i++) {
+      pick.push(items[i]);
+      walk(i + 1);
+      pick.pop();
+    }
+  };
+  walk(0);
+  return out;
+}
+
+/**
+ * Selects `count` players for randomized doubles.
+ *
+ * Hard rule (fairness): players with the fewest effectiveGames always play.
+ * Remaining slots are filled from the next tied tier by scoring every candidate
+ * group (or a random sample when there are too many) on:
+ * - how often members already shared a match (variety: avoids recycling the same 4)
+ * - members who played the most recent match (soft rest preference)
+ * - reroll avoidance (current / previously rerolled-away groups)
+ * - a tiny random jitter
+ */
+function selectVariedDoublesPlayers(
+  candidateIds: string[],
+  count: number,
+  stats: Record<string, PlayerStats>,
+  rng: Rng,
+  lastSequence: number,
+  avoid?: { currentGroupKey?: string; rerolledGroupKeys?: Set<string> },
+): string[] {
+  if (candidateIds.length < count) {
+    return [];
+  }
+
+  const decorated = candidateIds
+    .map((id) => ({
+      id,
+      effectiveGames: stats[id]?.effectiveGames ?? 0,
+      tie: rng(),
+    }))
+    .sort((a, b) =>
+      a.effectiveGames !== b.effectiveGames
+        ? a.effectiveGames - b.effectiveGames
+        : a.tie - b.tie,
+    );
+
+  const cutoff = decorated[count - 1].effectiveGames;
+  const mandatory = decorated
+    .filter((d) => d.effectiveGames < cutoff)
+    .map((d) => d.id);
+  const tier = decorated
+    .filter((d) => d.effectiveGames === cutoff)
+    .map((d) => d.id);
+  const slots = count - mandatory.length;
+
+  if (tier.length === slots) {
+    return [...mandatory, ...tier];
+  }
+
+  let candidates: string[][];
+  if (boundedBinomial(tier.length, slots) <= MAX_GROUP_CANDIDATES) {
+    candidates = allCombinations(tier, slots);
+  } else {
+    candidates = [];
+    for (let i = 0; i < MAX_GROUP_CANDIDATES; i++) {
+      candidates.push(shuffleWithRng(tier, rng).slice(0, slots));
+    }
+  }
+
+  const playedLast = (id: string) =>
+    lastSequence > 0 && (stats[id]?.lastPlayedSeq ?? 0) === lastSequence;
+
+  let best: string[] = [];
+  let bestScore = Infinity;
+  for (const subset of candidates) {
+    const group = [...mandatory, ...subset];
+    let score = groupRepeatCost(group, stats);
+    for (const id of subset) {
+      if (playedLast(id)) score += BACK_TO_BACK_PENALTY;
+    }
+    if (avoid?.currentGroupKey || avoid?.rerolledGroupKeys) {
+      const key = getGroupKey(group);
+      if (key === avoid.currentGroupKey) score += CURRENT_GROUP_PENALTY;
+      else if (avoid.rerolledGroupKeys?.has(key)) score += REROLLED_GROUP_PENALTY;
+    }
+    score += rng() * 0.01;
+    if (score < bestScore) {
+      bestScore = score;
+      best = group;
+    }
+  }
+
+  return best;
+}
+
+function getLastSequence(session: Session): number {
+  return session.matchHistory.reduce((m, item) => Math.max(m, item.sequence), 0);
 }
 
 function scoreDoublesSplit(
@@ -536,11 +690,18 @@ export function proposeMatchForCourt(
   const stats = computePlayerStats(session);
 
   let excludeSignature: string | undefined;
+  let currentGroupKey: string | undefined;
+  let rerolledGroupKeys: Set<string> | undefined;
   if (options?.rerollCurrent && court.currentMatch) {
     excludeSignature = getMatchSignature(
       court.currentMatch.teamA,
       court.currentMatch.teamB,
     );
+    currentGroupKey = getGroupKey([
+      ...court.currentMatch.teamA,
+      ...court.currentMatch.teamB,
+    ]);
+    rerolledGroupKeys = new Set(court.currentMatch.rerolledAwayGroups ?? []);
     // Free players currently on this court so they can be re-evaluated
     for (const pid of [...court.currentMatch.teamA, ...court.currentMatch.teamB]) {
       if (stats[pid]) {
@@ -678,12 +839,14 @@ export function proposeMatchForCourt(
   const eligible = getEligibleIdlePlayers(session, stats, excluded);
   if (eligible.length < 4) return null;
 
-  const chosen = selectFairPlayers(eligible, 4, stats, rng) as [
-    string,
-    string,
-    string,
-    string,
-  ];
+  const chosen = selectVariedDoublesPlayers(
+    eligible,
+    4,
+    stats,
+    rng,
+    getLastSequence(session),
+    { currentGroupKey, rerolledGroupKeys },
+  ) as [string, string, string, string];
   const best = bestDoublesSplitForFour(chosen, stats, rng, excludeSignature);
 
   return {
@@ -761,9 +924,15 @@ export function proposeMatchesForOpenCourts(
       const maxCourts = Math.min(courtIds.length, Math.floor(eligible.length / 4));
       if (maxCourts === 0) return [];
 
-      const selected = selectFairPlayers(eligible, maxCourts * 4, stats, rng);
+      const selected = selectVariedDoublesPlayers(
+        eligible,
+        maxCourts * 4,
+        stats,
+        rng,
+        getLastSequence(session),
+      );
 
-      const iterations = maxCourts === 2 ? 40 : 60;
+      const iterations = maxCourts === 2 ? 80 : 200;
       let bestCost = Infinity;
       let bestProposals: MatchProposal[] = [];
 
@@ -780,7 +949,7 @@ export function proposeMatchesForOpenCourts(
             string,
           ];
           const split = bestDoublesSplitForFour(four, stats, rng);
-          totalCost += split.score;
+          totalCost += split.score + groupRepeatCost(four, stats);
           proposals.push({
             courtId: courtIds[i],
             mode: 'doubles',
