@@ -11,6 +11,8 @@ import {
   Pencil,
   Play,
   Plus,
+  Radio,
+  Share2,
   Sparkles,
   Swords,
   Trash2,
@@ -92,6 +94,8 @@ interface SessionViewProps {
   onFinishSession: () => void;
   onRenameSession: (newName: string) => void;
   onOpenTransfer: (tab?: 'transfer' | 'past') => void;
+  onOpenShare: () => void;
+  isLiveSharing?: boolean;
   /** Leave to Home without ending the session. */
   onGoHome: () => void;
 }
@@ -128,6 +132,8 @@ export function SessionView({
   onFinishSession,
   onRenameSession,
   onOpenTransfer,
+  onOpenShare,
+  isLiveSharing = false,
   onGoHome,
 }: SessionViewProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>('courts');
@@ -396,6 +402,34 @@ export function SessionView({
                   Rounds
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={onOpenShare}
+                title={
+                  isLiveSharing
+                    ? 'Live spectator link is active — tap to copy or manage'
+                    : 'Share live spectator link with players'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                  isLiveSharing
+                    ? 'bg-emerald-800 text-lime-200 ring-1 ring-lime-300/60 hover:bg-emerald-700'
+                    : 'bg-emerald-900 text-emerald-100 hover:bg-emerald-800'
+                }`}
+              >
+                {isLiveSharing ? (
+                  <>
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-lime-300" />
+                    <Radio className="h-3.5 w-3.5 text-lime-300" />
+                    <span className="hidden sm:inline">Live</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-3.5 w-3.5 text-lime-300" />
+                    <span className="hidden md:inline">Share</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"
