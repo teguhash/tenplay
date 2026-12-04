@@ -4,13 +4,17 @@ import {
   FileJson,
   Flag,
   History,
+  Home,
   Layers,
   LayoutGrid,
   PauseCircle,
   Pencil,
   Play,
   Plus,
+  Radio,
+  Share2,
   Sparkles,
+  Swords,
   Trash2,
   Trophy,
   UserPlus,
@@ -26,14 +30,20 @@ import type {
   PartialPoints,
   Session,
 } from '../types';
-import { computePlayerStats, getCourtMode, playersRequiredForMode } from '../engine/stats';
+import {
+  computeClubStandings,
+  computePlayerStats,
+  getCourtMode,
+  getSessionClubs,
+  getSessionLabel,
+  playersRequiredForMode,
+} from '../engine/stats';
 import { isRoundInProgress } from '../engine/session';
 import { formatLivePointLabel } from '../engine/scoring';
 import { CourtCard } from './CourtCard';
 import { UpcomingPreview } from './UpcomingPreview';
 import { PlayersPanel } from './PlayersPanel';
 import { HistoryPanel } from './HistoryPanel';
-import { TenplayLogo } from './TenplayLogo';
 import { PlayerSuggestInput } from './PlayerSuggestInput';
 
 type ActiveTab = 'courts' | 'players' | 'history';
@@ -41,8 +51,8 @@ type ActiveTab = 'courts' | 'players' | 'history';
 interface SessionViewProps {
   session: Session;
   knownPlayerNames: string[];
-  onAddPlayer: (name: string) => void;
-  onAddFixedPair: (nameA: string, nameB: string) => void;
+  onAddPlayer: (name: string, clubId?: string) => void;
+  onAddFixedPair: (nameA: string, nameB: string, clubId?: string) => void;
   onPairPlayers: (idA: string, idB: string) => void;
   onUnpairPlayers: (pairId: string) => void;
   onTogglePlayerStatus: (playerId: string) => void;
@@ -84,6 +94,10 @@ interface SessionViewProps {
   onFinishSession: () => void;
   onRenameSession: (newName: string) => void;
   onOpenTransfer: (tab?: 'transfer' | 'past') => void;
+  onOpenShare: () => void;
+  isLiveSharing?: boolean;
+  /** Leave to Home without ending the session. */
+  onGoHome: () => void;
 }
 
 export function SessionView({
@@ -118,14 +132,28 @@ export function SessionView({
   onFinishSession,
   onRenameSession,
   onOpenTransfer,
+  onOpenShare,
+  isLiveSharing = false,
+  onGoHome,
 }: SessionViewProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>('courts');
   const [showFinishModal, setShowFinishModal] = useState(false);
   const [showQuickAdd, setShowQuickAdd] = useState(false);
   const [quickName, setQuickName] = useState('');
   const [quickPairB, setQuickPairB] = useState('');
+  const [quickClubId, setQuickClubId] = useState<string>(
+    () => session.clubs?.[0]?.id ?? 'club_a',
+  );
   const [isRenamingSession, setIsRenamingSession] = useState(false);
   const [draftSessionName, setDraftSessionName] = useState(session.name ?? '');
+
+  const clubs = useMemo(() => getSessionClubs(session), [session]);
+  const clubStandings = useMemo(() => computeClubStandings(session), [session]);
+  const resolvedQuickClubId = clubs
+    ? clubs.some((c) => c.id === quickClubId)
+      ? quickClubId
+      : clubs[0].id
+    : undefined;
 
   const stats = useMemo(() => computePlayerStats(session), [session]);
   const playerById = useMemo(
@@ -152,8 +180,16 @@ export function SessionView({
       });
   }, [session.players, stats]);
 
-  const availableFixedPairsCount = useMemo(() => {
-    if (!isFixedDoubles) return 0;
+  const waitingByClub = useMemo(() => {
+    if (!clubs) return null;
+    return [
+      waitingPlayers.filter((p) => p.clubId === clubs[0].id),
+      waitingPlayers.filter((p) => p.clubId === clubs[1].id),
+    ] as const;
+  }, [clubs, waitingPlayers]);
+
+  const availableFixedPairs = useMemo(() => {
+    if (!isFixedDoubles) return [];
     return session.pairs.filter((pair) => {
       const [p1, p2] = pair.playerIds;
       const a = playerById.get(p1);
@@ -166,8 +202,20 @@ export function SessionView({
         !stats[a.id]?.isOnCourt &&
         !stats[b.id]?.isOnCourt
       );
-    }).length;
+    });
   }, [isFixedDoubles, session.pairs, playerById, stats]);
+
+  const availableFixedPairsCount = availableFixedPairs.length;
+  const availableFixedPairsByClub = useMemo(() => {
+    if (!clubs) return null;
+    const countFor = (clubId: string) =>
+      availableFixedPairs.filter((pair) => {
+        const p1 = playerById.get(pair.playerIds[0]);
+        const p2 = playerById.get(pair.playerIds[1]);
+        return p1?.clubId === clubId && p2?.clubId === clubId;
+      }).length;
+    return [countFor(clubs[0].id), countFor(clubs[1].id)] as const;
+  }, [clubs, availableFixedPairs, playerById]);
 
   const roundActive = isRoundInProgress(session);
   const activeCourtsCount = session.courts.filter(
@@ -187,6 +235,25 @@ export function SessionView({
 
   const canFillAtLeastOneCourt = useMemo(() => {
     if (openAssignableCourts.length === 0) return false;
+    if (clubs) {
+      if (isFixedDoubles && availableFixedPairsByClub) {
+        return (
+          availableFixedPairsByClub[0] >= 1 &&
+          availableFixedPairsByClub[1] >= 1
+        );
+      }
+      if (waitingByClub) {
+        const minPerSide = Math.min(
+          ...openAssignableCourts.map((c) =>
+            getCourtMode(session, c.id) === 'doubles' ? 2 : 1,
+          ),
+        );
+        return (
+          waitingByClub[0].length >= minPerSide &&
+          waitingByClub[1].length >= minPerSide
+        );
+      }
+    }
     if (isFixedDoubles) return availableFixedPairsCount >= 2;
     const minNeeded = Math.min(
       ...openAssignableCourts.map((c) =>
@@ -196,7 +263,10 @@ export function SessionView({
     return waitingPlayers.length >= minNeeded;
   }, [
     openAssignableCourts,
+    clubs,
     isFixedDoubles,
+    availableFixedPairsByClub,
+    waitingByClub,
     availableFixedPairsCount,
     session,
     waitingPlayers.length,
@@ -210,7 +280,7 @@ export function SessionView({
   const handleQuickAddSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (isFixedDoubles && quickName.trim() && quickPairB.trim()) {
-      onAddFixedPair(quickName.trim(), quickPairB.trim());
+      onAddFixedPair(quickName.trim(), quickPairB.trim(), resolvedQuickClubId);
       setQuickName('');
       setQuickPairB('');
       setShowQuickAdd(false);
@@ -222,7 +292,7 @@ export function SessionView({
       .filter((s) => s.length > 0);
     if (names.length === 0) return;
     for (const n of names) {
-      onAddPlayer(n);
+      onAddPlayer(n, resolvedQuickClubId);
     }
     setQuickName('');
     setQuickPairB('');
@@ -244,7 +314,15 @@ export function SessionView({
         <div className="mx-auto max-w-5xl px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <TenplayLogo className="h-9 w-9 shrink-0 rounded-xl ring-1 ring-emerald-700/70" />
+              <button
+                type="button"
+                onClick={onGoHome}
+                title="Home (session keeps running)"
+                aria-label="Go to Home. This session keeps running."
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-900 text-lime-300 ring-1 ring-emerald-700/70 transition hover:bg-emerald-800 active:scale-95"
+              >
+                <Home className="h-4.5 w-4.5" />
+              </button>
               <div className="min-w-0">
                 {isRenamingSession ? (
                   <form
@@ -280,13 +358,15 @@ export function SessionView({
                     className="group flex max-w-full items-center gap-1.5 text-left"
                   >
                     <h1 className="truncate text-base font-bold leading-tight">
-                      {session.name || 'Tenplay'}
+                      {getSessionLabel(session)}
                     </h1>
                     <Pencil className="h-3 w-3 shrink-0 text-emerald-300/70 opacity-70 transition group-hover:opacity-100" />
                   </button>
                 )}
                 <p className="truncate text-xs text-emerald-200">
-                  {modeSummary} · {session.players.length} players
+                  {clubs
+                    ? `Sparring · ${clubs[0].name} vs ${clubs[1].name} · ${modeSummary}`
+                    : `${modeSummary} · ${session.players.length} players`}
                 </p>
               </div>
             </div>
@@ -322,6 +402,34 @@ export function SessionView({
                   Rounds
                 </button>
               </div>
+
+              <button
+                type="button"
+                onClick={onOpenShare}
+                title={
+                  isLiveSharing
+                    ? 'Live spectator link is active — tap to copy or manage'
+                    : 'Share live spectator link with players'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                  isLiveSharing
+                    ? 'bg-emerald-800 text-lime-200 ring-1 ring-lime-300/60 hover:bg-emerald-700'
+                    : 'bg-emerald-900 text-emerald-100 hover:bg-emerald-800'
+                }`}
+              >
+                {isLiveSharing ? (
+                  <>
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-lime-300" />
+                    <Radio className="h-3.5 w-3.5 text-lime-300" />
+                    <span className="hidden sm:inline">Live</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="h-3.5 w-3.5 text-lime-300" />
+                    <span className="hidden md:inline">Share</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"
@@ -493,6 +601,41 @@ export function SessionView({
               </div>
             </div>
 
+            {/* Live Sparring Club Scoreboard Strip */}
+            {clubs && clubStandings && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-stone-200 bg-white px-4 py-2.5 shadow-xs">
+                <div className="flex items-center gap-2 text-xs font-bold text-stone-500">
+                  <Swords className="h-4 w-4 text-emerald-800" />
+                  <span className="uppercase tracking-wider">Club Score</span>
+                </div>
+                <div className="flex items-center gap-2.5 text-sm font-black">
+                  <span className="inline-flex items-center gap-1.5 text-emerald-900">
+                    <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                    {clubStandings[0].clubName}
+                  </span>
+                  <span className="rounded-lg bg-stone-100 px-2.5 py-0.5 font-mono text-stone-900">
+                    <span className="text-emerald-900">
+                      {clubStandings[0].matchesWon}
+                    </span>
+                    <span className="mx-1.5 text-stone-400">–</span>
+                    <span className="text-sky-900">
+                      {clubStandings[1].matchesWon}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-sky-900">
+                    {clubStandings[1].clubName}
+                    <span className="h-2 w-2 rounded-full bg-sky-600" />
+                  </span>
+                </div>
+                {(clubStandings[0].gamesFor > 0 ||
+                  clubStandings[1].gamesFor > 0) && (
+                  <span className="text-xs font-semibold text-stone-500">
+                    Games: {clubStandings[0].gamesFor}–{clubStandings[1].gamesFor}
+                  </span>
+                )}
+              </div>
+            )}
+
             {/* Inline Quick-Add Player Drawer */}
             {showQuickAdd && (
               <form
@@ -513,6 +656,39 @@ export function SessionView({
                     <X className="h-4 w-4" />
                   </button>
                 </div>
+
+                {clubs && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-semibold text-stone-600">
+                      Joining club:
+                    </span>
+                    {clubs.map((club, idx) => {
+                      const active = resolvedQuickClubId === club.id;
+                      const activeCls =
+                        idx === 0
+                          ? 'border-emerald-700 bg-emerald-900 text-lime-200'
+                          : 'border-sky-700 bg-sky-900 text-sky-100';
+                      const dotCls =
+                        idx === 0 ? 'bg-emerald-400' : 'bg-sky-400';
+                      return (
+                        <button
+                          key={club.id}
+                          type="button"
+                          onClick={() => setQuickClubId(club.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition ${
+                            active
+                              ? activeCls
+                              : 'border-stone-200 bg-white text-stone-700 hover:border-stone-300'
+                          }`}
+                        >
+                          <span className={`h-2 w-2 rounded-full ${dotCls}`} />
+                          {club.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
                   <PlayerSuggestInput
                     value={quickName}
@@ -527,7 +703,7 @@ export function SessionView({
                       isFixedDoubles
                         ? undefined
                         : (name) => {
-                            onAddPlayer(name);
+                            onAddPlayer(name, resolvedQuickClubId);
                             setShowQuickAdd(false);
                           }
                     }
@@ -564,19 +740,34 @@ export function SessionView({
               {session.courts.map((court) => {
                 const courtMode = getCourtMode(session, court.id);
                 const required = playersRequiredForMode(courtMode);
+                const perSide = courtMode === 'doubles' ? 2 : 1;
                 const waitingForRound =
                   session.courtFlow === 'synchronized' &&
                   roundActive &&
                   court.currentMatch === null &&
                   court.completedRoundNumber === session.currentRound;
 
-                const canAssignThisCourt = isFixedDoubles
-                  ? availableFixedPairsCount >= 2
-                  : waitingPlayers.length >= required;
+                const canAssignThisCourt = clubs
+                  ? isFixedDoubles && availableFixedPairsByClub
+                    ? availableFixedPairsByClub[0] >= 1 &&
+                      availableFixedPairsByClub[1] >= 1
+                    : waitingByClub
+                      ? waitingByClub[0].length >= perSide &&
+                        waitingByClub[1].length >= perSide
+                      : false
+                  : isFixedDoubles
+                    ? availableFixedPairsCount >= 2
+                    : waitingPlayers.length >= required;
 
-                const availableCountLabel = isFixedDoubles
-                  ? `Need 2 available fixed pairs (${availableFixedPairsCount} ready)`
-                  : `Need ${required} available players (${waitingPlayers.length} waiting)`;
+                const availableCountLabel = clubs
+                  ? isFixedDoubles && availableFixedPairsByClub
+                    ? `Need 1 pair per club (${clubs[0].name}: ${availableFixedPairsByClub[0]}, ${clubs[1].name}: ${availableFixedPairsByClub[1]})`
+                    : waitingByClub
+                      ? `Need ${perSide} per club (${clubs[0].name}: ${waitingByClub[0].length}, ${clubs[1].name}: ${waitingByClub[1].length})`
+                      : ''
+                  : isFixedDoubles
+                    ? `Need 2 available fixed pairs (${availableFixedPairsCount} ready)`
+                    : `Need ${required} available players (${waitingPlayers.length} waiting)`;
 
                 return (
                   <CourtCard
@@ -724,6 +915,73 @@ export function SessionView({
                 <p className="mt-2.5 text-xs text-stone-500">
                   All active players are currently on court!
                 </p>
+              ) : clubs && waitingByClub ? (
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {clubs.map((club, clubIdx) => {
+                    const list = waitingByClub[clubIdx];
+                    const perSide = session.mode === 'doubles' ? 2 : 1;
+                    const boxCls =
+                      clubIdx === 0
+                        ? 'border-emerald-200/80 bg-emerald-50/40'
+                        : 'border-sky-200/80 bg-sky-50/40';
+                    const dotCls =
+                      clubIdx === 0 ? 'bg-emerald-600' : 'bg-sky-600';
+                    const titleCls =
+                      clubIdx === 0 ? 'text-emerald-950' : 'text-sky-950';
+                    const nextChipCls =
+                      clubIdx === 0
+                        ? 'border-emerald-200 bg-emerald-100/70 text-emerald-950'
+                        : 'border-sky-200 bg-sky-100/70 text-sky-950';
+
+                    return (
+                      <div
+                        key={club.id}
+                        className={`rounded-xl border p-3 ${boxCls}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-extrabold ${titleCls}`}
+                          >
+                            <span className={`h-2 w-2 rounded-full ${dotCls}`} />
+                            {club.name}
+                          </span>
+                          <span className="text-[11px] font-semibold text-stone-500">
+                            {list.length} waiting
+                          </span>
+                        </div>
+                        {list.length === 0 ? (
+                          <p className="mt-2 text-xs text-stone-400">
+                            All active players on court
+                          </p>
+                        ) : (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {list.map((player, idx) => {
+                              const st = stats[player.id];
+                              return (
+                                <div
+                                  key={player.id}
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                                    idx < perSide
+                                      ? nextChipCls
+                                      : 'border-stone-200 bg-white text-stone-700'
+                                  }`}
+                                >
+                                  <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white text-[10px] font-black text-stone-500">
+                                    {idx + 1}
+                                  </span>
+                                  <span>{player.name}</span>
+                                  <span className="text-[10px] font-semibold text-stone-500">
+                                    {st?.gamesPlayed ?? 0}g
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
                 <div className="mt-3 flex flex-wrap gap-2">
                   {waitingPlayers.map((player, idx) => {

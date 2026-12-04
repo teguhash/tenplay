@@ -4,6 +4,7 @@ import {
   BookOpen,
   Database,
   Flag,
+  Layers,
   LayoutGrid,
   ListOrdered,
   Smartphone,
@@ -208,6 +209,33 @@ const sections: Section[] = [
     ),
   },
   {
+    id: 'multiple',
+    title: 'Running several sessions',
+    icon: <Layers className="h-5 w-5" />,
+    body: (
+      <Bullets
+        items={[
+          <>
+            Tap the <Ui>Home</Ui> button at the top left of a session to leave
+            it. It keeps running exactly as it was.
+          </>,
+          <>
+            Start another session from Home, e.g. a second group on other
+            courts or a sparring match next to a regular one.
+          </>,
+          <>
+            Every session in progress shows under <b>Running Sessions</b> on
+            Home. Tap one to switch to it.
+          </>,
+          <>
+            Ending one session saves only that one to Past Sessions. The others
+            keep running.
+          </>,
+        ]}
+      />
+    ),
+  },
+  {
     id: 'finish',
     title: 'Ending a session',
     icon: <Flag className="h-5 w-5" />,
@@ -242,8 +270,8 @@ const sections: Section[] = [
             nothing is uploaded.
           </>,
           <>
-            Closed the browser mid-session? Just reopen Tenplay. Your session
-            is still there.
+            Closed the browser mid-session? Just reopen Tenplay. All your
+            running sessions are still there.
           </>,
           <>
             To move a session to another phone, open <Ui>Import / Backup</Ui>{' '}

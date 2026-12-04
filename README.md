@@ -15,6 +15,7 @@ A lightweight, courtside-friendly web app for organizing casual tennis sessions�
 - **Upcoming Roster Preview & Auto-Next** — Preview the next 4 upcoming matches (or next 3 rounds) deterministically, reshuffle future pairings, and auto-load the next match as soon as a court finishes.
 - **Final Rankings & Past Session History** — End a session to view podium winners, tie-aware standings (W–L, Win %, Point Diff), and automatically archive past sessions locally so you can revisit results or reuse rosters.
 - **Import / Export & Transfer Links** — Export individual sessions or full backups as `.json`, share a session to another device via a transfer link, or import/merge backups anytime.
+- **Live Read-Only Spectator Sharing** — Share a link (`#live=<id>`) so players can follow active courts, live scores, upcoming matches, rankings, and history on their own phones in real time, backed by a tiny free-tier Cloudflare Worker + SQLite Durable Object (`worker/`), plus an instant zero-backend compressed snapshot link (`#view=...`).
 
 ## Local Development
 
@@ -39,3 +40,17 @@ To enable it once on GitHub:
 1. Open **Settings → Pages** in your repository.
 2. Under **Build and deployment → Source**, select **GitHub Actions**.
 3. Push to `main` — your app will be live at `https://teguhash.github.io/tenplay/`.
+
+## Enabling Live Spectator Sharing (Optional Free Cloudflare Worker)
+
+Snapshot spectator links (`#view=...`) work out of the box on GitHub Pages with no backend. To enable **auto-updating live spectator links** (`#live=<id>`):
+
+1. Deploy the tiny Cloudflare Worker + SQLite Durable Object in [`worker/`](worker/README.md) (runs on Cloudflare's free plan and never pauses):
+   ```bash
+   cd worker
+   npm install
+   npx wrangler login
+   npm run deploy
+   ```
+2. In your GitHub repo, open **Settings → Secrets and variables → Actions → Variables** and add `VITE_LIVE_SHARE_URL` set to the deployed worker URL (e.g. `https://tenplay-live.<your-subdomain>.workers.dev`).
+3. Re-run the GitHub Pages deploy workflow — the **Share** button in Tenplay will automatically offer one-tap live spectator links.

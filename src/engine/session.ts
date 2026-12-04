@@ -1,5 +1,6 @@
 import type {
   ActiveMatch,
+  Club,
   CompletedMatch,
   CourtFlowMode,
   FixedPair,
@@ -10,6 +11,7 @@ import type {
   PausedMatch,
   Player,
   Session,
+  SessionType,
   SetupConfig,
 } from '../types';
 import {
@@ -23,7 +25,12 @@ import {
   type Rng,
 } from './scheduler';
 import { createInitialLiveScore, hasNonZeroLiveScore } from './scoring';
-import { computeLatecomerOffset, computePlayerStats } from './stats';
+import {
+  computeLatecomerOffset,
+  computePlayerStats,
+  getSessionClubs,
+  isSparringSession,
+} from './stats';
 
 export const SESSION_SCHEMA_VERSION = 1;
 
@@ -56,37 +63,81 @@ export function createSession(
   const now = options?.now ?? Date.now();
   const scheduleSeed =
     options?.seed ?? ((Math.floor(Math.random() * 0x7fffffff) ^ now) >>> 0);
-  const cleanedNames = config.playerNames
-    .map((n) => n.trim())
-    .filter((n) => n.length > 0);
+  const sessionType: SessionType =
+    config.sessionType === 'sparring' ? 'sparring' : 'regular';
 
-  const players: Player[] = cleanedNames.map((name) => ({
-    id: createId('p'),
-    name,
-    status: 'active',
-    joinedAt: now,
-    schedulingOffset: 0,
-  }));
+  const clubs: Club[] | undefined =
+    sessionType === 'sparring'
+      ? [
+          {
+            id: config.clubs?.[0]?.id?.trim() || 'club_a',
+            name: config.clubs?.[0]?.name?.trim() || 'Club A',
+          },
+          {
+            id: config.clubs?.[1]?.id?.trim() || 'club_b',
+            name: config.clubs?.[1]?.name?.trim() || 'Club B',
+          },
+        ]
+      : undefined;
+
+  const players: Player[] = [];
+  const origIdxToPlayerIdx = new Map<number, number>();
+  for (let idx = 0; idx < config.playerNames.length; idx++) {
+    const name = config.playerNames[idx].trim();
+    if (!name) continue;
+    const rawClubId = config.playerClubIds?.[idx];
+    const clubId = clubs
+      ? rawClubId === clubs[1].id
+        ? clubs[1].id
+        : clubs[0].id
+      : undefined;
+    origIdxToPlayerIdx.set(idx, players.length);
+    players.push({
+      id: createId('p'),
+      name,
+      status: 'active',
+      joinedAt: now,
+      schedulingOffset: 0,
+      ...(clubId ? { clubId } : {}),
+    });
+  }
 
   const pairs: FixedPair[] = [];
   if (config.mode === 'doubles' && config.partnerMode === 'fixed') {
     if (config.pairIndices && config.pairIndices.length > 0) {
       const used = new Set<number>();
-      for (const [i, j] of config.pairIndices) {
+      for (const [origI, origJ] of config.pairIndices) {
+        const i = origIdxToPlayerIdx.get(origI);
+        const j = origIdxToPlayerIdx.get(origJ);
         if (
+          i !== undefined &&
+          j !== undefined &&
           i !== j &&
-          i >= 0 &&
-          j >= 0 &&
-          i < players.length &&
-          j < players.length &&
           !used.has(i) &&
           !used.has(j)
         ) {
+          // In sparring mode, partners must belong to the same club
+          if (clubs && players[i].clubId !== players[j].clubId) {
+            continue;
+          }
           used.add(i);
           used.add(j);
           pairs.push({
             id: createId('pair'),
             playerIds: [players[i].id, players[j].id],
+            ...(players[i].clubId ? { clubId: players[i].clubId } : {}),
+          });
+        }
+      }
+    } else if (clubs) {
+      // Pair players sequentially within each club
+      for (const club of clubs) {
+        const clubPlayers = players.filter((p) => p.clubId === club.id);
+        for (let i = 0; i + 1 < clubPlayers.length; i += 2) {
+          pairs.push({
+            id: createId('pair'),
+            playerIds: [clubPlayers[i].id, clubPlayers[i + 1].id],
+            clubId: club.id,
           });
         }
       }
@@ -116,6 +167,8 @@ export function createSession(
     version: SESSION_SCHEMA_VERSION,
     id: createId('s'),
     ...(trimmedSessionName ? { name: trimmedSessionName } : {}),
+    sessionType,
+    ...(clubs ? { clubs } : {}),
     createdAt: now,
     status: 'active',
     mode: config.mode,
@@ -140,21 +193,34 @@ export function createSession(
   return session;
 }
 
+function resolveClubIdForSession(
+  session: Session,
+  requestedClubId?: string,
+): string | undefined {
+  const clubs = getSessionClubs(session);
+  if (!clubs) return undefined;
+  if (requestedClubId === clubs[1].id) return clubs[1].id;
+  return clubs[0].id;
+}
+
 export function addPlayer(
   session: Session,
   name: string,
   now: number = Date.now(),
+  clubId?: string,
 ): Session {
   const trimmed = name.trim();
   if (!trimmed) return session;
 
-  const offset = computeLatecomerOffset(session);
+  const resolvedClubId = resolveClubIdForSession(session, clubId);
+  const offset = computeLatecomerOffset(session, resolvedClubId);
   const newPlayer: Player = {
     id: createId('p'),
     name: trimmed,
     status: 'active',
     joinedAt: now,
     schedulingOffset: offset,
+    ...(resolvedClubId ? { clubId: resolvedClubId } : {}),
   };
 
   return {
@@ -168,18 +234,21 @@ export function addFixedPair(
   nameA: string,
   nameB: string,
   now: number = Date.now(),
+  clubId?: string,
 ): Session {
   const trimmedA = nameA.trim();
   const trimmedB = nameB.trim();
   if (!trimmedA || !trimmedB) return session;
 
-  const offset = computeLatecomerOffset(session);
+  const resolvedClubId = resolveClubIdForSession(session, clubId);
+  const offset = computeLatecomerOffset(session, resolvedClubId);
   const playerA: Player = {
     id: createId('p'),
     name: trimmedA,
     status: 'active',
     joinedAt: now,
     schedulingOffset: offset,
+    ...(resolvedClubId ? { clubId: resolvedClubId } : {}),
   };
   const playerB: Player = {
     id: createId('p'),
@@ -187,11 +256,13 @@ export function addFixedPair(
     status: 'active',
     joinedAt: now,
     schedulingOffset: offset,
+    ...(resolvedClubId ? { clubId: resolvedClubId } : {}),
   };
 
   const pair: FixedPair = {
     id: createId('pair'),
     playerIds: [playerA.id, playerB.id],
+    ...(resolvedClubId ? { clubId: resolvedClubId } : {}),
   };
 
   return {
@@ -207,6 +278,14 @@ export function pairPlayers(
   playerIdB: string,
 ): Session {
   if (playerIdA === playerIdB) return session;
+  const playerA = session.players.find((p) => p.id === playerIdA);
+  const playerB = session.players.find((p) => p.id === playerIdB);
+  if (!playerA || !playerB) return session;
+
+  if (isSparringSession(session) && playerA.clubId !== playerB.clubId) {
+    return session;
+  }
+
   const stats = computePlayerStats(session);
   if (stats[playerIdA]?.isOnCourt || stats[playerIdB]?.isOnCourt) {
     return session;
@@ -222,7 +301,11 @@ export function pairPlayers(
     ...session,
     pairs: [
       ...filteredPairs,
-      { id: createId('pair'), playerIds: [playerIdA, playerIdB] },
+      {
+        id: createId('pair'),
+        playerIds: [playerIdA, playerIdB],
+        ...(playerA.clubId ? { clubId: playerA.clubId } : {}),
+      },
     ],
   };
 }
@@ -667,8 +750,15 @@ export function swapPlayerInMatch(
   if (!inMatchIds.includes(outPlayerId)) return session;
 
   const stats = computePlayerStats(session);
+  const outgoingPlayer = session.players.find((p) => p.id === outPlayerId);
   const incomingPlayer = session.players.find((p) => p.id === inPlayerId);
-  if (!incomingPlayer || incomingPlayer.status !== 'active') return session;
+  if (!outgoingPlayer || !incomingPlayer || incomingPlayer.status !== 'active') {
+    return session;
+  }
+
+  if (isSparringSession(session) && outgoingPlayer.clubId !== incomingPlayer.clubId) {
+    return session;
+  }
 
   if (inMatchIds.includes(inPlayerId)) {
     const swapInSide = (side: string[]) =>

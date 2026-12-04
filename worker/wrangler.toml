@@ -1,0 +1,20 @@
+name = "tenplay-live"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[vars]
+# Comma-separated browser origins allowed to call this worker.
+# Production defaults cover Tenplay's custom domain and GitHub Pages origin.
+# Add http://localhost:* or set ALLOW_LOCALHOST_ORIGINS = "true" for local dev.
+ALLOWED_ORIGINS = "https://tenplay.app,https://teguhash.github.io"
+ALLOW_LOCALHOST_ORIGINS = "false"
+MAX_VIEWERS_PER_ROOM = "100"
+
+[durable_objects]
+bindings = [
+  { name = "SESSION_ROOMS", class_name = "SessionRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SessionRoom"]

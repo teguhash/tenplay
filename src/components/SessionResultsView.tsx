@@ -9,15 +9,22 @@ import {
   Medal,
   PauseCircle,
   PlusCircle,
+  Radio,
   Scale,
+  Share2,
+  Swords,
   Trash2,
   Trophy,
 } from 'lucide-react';
 import type { MatchScore, MatchWinner, Session } from '../types';
 import {
+  computeClubStandings,
   computePairRankings,
   computePlayerRankings,
+  getClubById,
+  getClubIndex,
   getFairnessSummary,
+  getSessionClubs,
   hasScoredMatches,
 } from '../engine/stats';
 import { formatLivePointLabel } from '../engine/scoring';
@@ -32,6 +39,8 @@ interface SessionResultsViewProps {
   onNewSession: () => void;
   onExportJson: () => void;
   onOpenTransfer: (tab?: 'transfer' | 'past') => void;
+  onOpenShare?: () => void;
+  isLiveSharing?: boolean;
   onUndoLastMatch: () => void;
   onUpdateMatchResult: (
     matchId: string,
@@ -57,6 +66,8 @@ export function SessionResultsView({
   onNewSession,
   onExportJson,
   onOpenTransfer,
+  onOpenShare,
+  isLiveSharing = false,
   onUndoLastMatch,
   onUpdateMatchResult,
   onCompletePausedMatch,
@@ -67,7 +78,18 @@ export function SessionResultsView({
   const [rankingView, setRankingView] = useState<'pairs' | 'players'>(
     isFixedDoubles ? 'pairs' : 'players',
   );
+  const [clubFilter, setClubFilter] = useState<string>('all');
   const [copied, setCopied] = useState(false);
+
+  const clubs = useMemo(() => getSessionClubs(session), [session]);
+  const clubStandings = useMemo(
+    () => computeClubStandings(session),
+    [session],
+  );
+  const activeClubFilter =
+    clubs && clubFilter !== 'all' && clubs.some((c) => c.id === clubFilter)
+      ? clubFilter
+      : undefined;
 
   const playerById = useMemo(
     () => new Map(session.players.map((p) => [p.id, p])),
@@ -75,25 +97,51 @@ export function SessionResultsView({
   );
   const scored = useMemo(() => hasScoredMatches(session), [session]);
   const fairness = useMemo(() => getFairnessSummary(session), [session]);
+  const sparringFairness = useMemo(
+    () =>
+      clubs
+        ? ([
+            getFairnessSummary(session, clubs[0].id),
+            getFairnessSummary(session, clubs[1].id),
+          ] as const)
+        : null,
+    [session, clubs],
+  );
 
   const playerRankings = useMemo(
+    () => computePlayerRankings(session, activeClubFilter),
+    [session, activeClubFilter],
+  );
+  const pairRankings = useMemo(
+    () => computePairRankings(session, activeClubFilter),
+    [session, activeClubFilter],
+  );
+
+  const allPlayerRankings = useMemo(
     () => computePlayerRankings(session),
     [session],
   );
-  const pairRankings = useMemo(() => computePairRankings(session), [session]);
+  const allPairRankings = useMemo(
+    () => computePairRankings(session),
+    [session],
+  );
 
   const standings =
     isFixedDoubles && rankingView === 'pairs' ? pairRankings : playerRankings;
+  const overallStandings =
+    isFixedDoubles && rankingView === 'pairs'
+      ? allPairRankings
+      : allPlayerRankings;
 
   const champions = useMemo(() => {
     if (session.matchHistory.length === 0) return [];
-    return standings.filter((s) => s.rank === 1);
-  }, [standings, session.matchHistory.length]);
+    return overallStandings.filter((s) => s.rank === 1);
+  }, [overallStandings, session.matchHistory.length]);
 
   const podiumTop = useMemo(() => {
     if (session.matchHistory.length === 0) return [];
-    return standings.filter((s) => s.rank <= 3).slice(0, 6);
-  }, [standings, session.matchHistory.length]);
+    return overallStandings.filter((s) => s.rank <= 3).slice(0, 6);
+  }, [overallStandings, session.matchHistory.length]);
 
   const handleCopySummary = async () => {
     try {
@@ -110,10 +158,11 @@ export function SessionResultsView({
     session.finishedAt ?? Date.now(),
   );
 
-  const modeLabel =
+  const baseModeLabel =
     session.mode === 'singles'
       ? 'Singles'
       : `Doubles · ${session.partnerMode === 'fixed' ? 'Fixed Pairs' : 'Random Partners'}`;
+  const modeLabel = clubs ? `Sparring · ${baseModeLabel}` : baseModeLabel;
 
   return (
     <div className="min-h-screen bg-stone-50 pb-20">
@@ -179,6 +228,31 @@ export function SessionResultsView({
                 <FileJson className="h-3.5 w-3.5 text-lime-300" />
                 <span className="hidden sm:inline">Sessions</span>
               </button>
+              {onOpenShare && (
+                <button
+                  type="button"
+                  onClick={onOpenShare}
+                  title="Share read-only link with players"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
+                    isLiveSharing
+                      ? 'bg-emerald-800 text-lime-200 ring-1 ring-lime-300/60 hover:bg-emerald-700'
+                      : 'bg-emerald-900 text-emerald-100 hover:bg-emerald-800'
+                  }`}
+                >
+                  {isLiveSharing ? (
+                    <>
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-lime-300" />
+                      <Radio className="h-3.5 w-3.5 text-lime-300" />
+                      <span className="hidden sm:inline">Live Link</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="h-3.5 w-3.5 text-lime-300" />
+                      <span className="hidden sm:inline">Share Link</span>
+                    </>
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleCopySummary}
@@ -202,6 +276,97 @@ export function SessionResultsView({
       </header>
 
       <main className="mx-auto max-w-4xl space-y-5 px-4 pt-6">
+        {/* Sparring Club vs Club Scoreboard */}
+        {clubs && clubStandings && (() => {
+          const [clubA, clubB] = clubStandings;
+          const hasGames = clubA.gamesFor > 0 || clubB.gamesFor > 0;
+          const clubWinner =
+            clubA.scoredMatches === 0
+              ? null
+              : clubA.matchesWon > clubB.matchesWon
+                ? clubA
+                : clubB.matchesWon > clubA.matchesWon
+                  ? clubB
+                  : 'draw';
+
+          return (
+            <section className="overflow-hidden rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50/70 via-white to-sky-50/70 p-5 shadow-xs">
+              <div className="flex flex-col items-center text-center">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-950 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-lime-200">
+                  <Swords className="h-3.5 w-3.5" />
+                  {clubWinner === null
+                    ? 'Sparring Result'
+                    : clubWinner === 'draw'
+                      ? 'Sparring Draw'
+                      : `${clubWinner.clubName} Wins!`}
+                </span>
+
+                <div className="mt-4 grid w-full max-w-xl grid-cols-[1fr_auto_1fr] items-center gap-3">
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-center">
+                    <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+                      <span className="h-2 w-2 rounded-full bg-emerald-600" />
+                      <span className="truncate">{clubA.clubName}</span>
+                    </div>
+                    <div className="mt-1 font-mono text-3xl font-black text-emerald-950 sm:text-4xl">
+                      {clubA.matchesWon}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-semibold text-emerald-800/80">
+                      {clubA.matchesWon === 1 ? 'match won' : 'matches won'}
+                    </div>
+                    {hasGames && (
+                      <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-900">
+                        {clubA.gamesFor}g (
+                        {clubA.gamesDiff >= 0
+                          ? `+${clubA.gamesDiff}`
+                          : clubA.gamesDiff}
+                        )
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col items-center">
+                    <span className="text-lg font-black text-stone-400">–</span>
+                    {clubA.matchesDrawn > 0 && (
+                      <span className="mt-1 rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-bold text-stone-600">
+                        {clubA.matchesDrawn}D
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="rounded-2xl border border-sky-200 bg-sky-50/80 p-3.5 text-center">
+                    <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-sky-800">
+                      <span className="h-2 w-2 rounded-full bg-sky-600" />
+                      <span className="truncate">{clubB.clubName}</span>
+                    </div>
+                    <div className="mt-1 font-mono text-3xl font-black text-sky-950 sm:text-4xl">
+                      {clubB.matchesWon}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-semibold text-sky-800/80">
+                      {clubB.matchesWon === 1 ? 'match won' : 'matches won'}
+                    </div>
+                    {hasGames && (
+                      <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-900">
+                        {clubB.gamesFor}g (
+                        {clubB.gamesDiff >= 0
+                          ? `+${clubB.gamesDiff}`
+                          : clubB.gamesDiff}
+                        )
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {clubA.scoredMatches === 0 && session.matchHistory.length > 0 && (
+                  <p className="mt-3 text-xs text-stone-500">
+                    Add scores or winners in the match log below to compute the
+                    club score.
+                  </p>
+                )}
+              </div>
+            </section>
+          );
+        })()}
+
         {/* Winners / Champion Banner */}
         {champions.length > 0 ? (
           <section className="overflow-hidden rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-lime-50 p-5 shadow-xs">
@@ -337,9 +502,19 @@ export function SessionResultsView({
             <div className="mt-1 text-xl font-black text-emerald-900">
               {session.matchHistory.length === 0
                 ? '—'
-                : fairness.minGames === fairness.maxGames
-                  ? `${fairness.minGames} each`
-                  : `${fairness.minGames}–${fairness.maxGames}`}
+                : sparringFairness
+                  ? `${
+                      sparringFairness[0].minGames === sparringFairness[0].maxGames
+                        ? `${sparringFairness[0].minGames}`
+                        : `${sparringFairness[0].minGames}–${sparringFairness[0].maxGames}`
+                    } / ${
+                      sparringFairness[1].minGames === sparringFairness[1].maxGames
+                        ? `${sparringFairness[1].minGames}`
+                        : `${sparringFairness[1].minGames}–${sparringFairness[1].maxGames}`
+                    }`
+                  : fairness.minGames === fairness.maxGames
+                    ? `${fairness.minGames} each`
+                    : `${fairness.minGames}–${fairness.maxGames}`}
             </div>
           </div>
         </section>
@@ -352,32 +527,71 @@ export function SessionResultsView({
               Final Rankings
             </h2>
 
-            {isFixedDoubles && (
-              <div className="inline-flex rounded-lg bg-stone-200/70 p-0.5 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setRankingView('pairs')}
-                  className={`rounded-md px-2.5 py-1 transition ${
-                    rankingView === 'pairs'
-                      ? 'bg-white text-emerald-950 shadow-2xs'
-                      : 'text-stone-600'
-                  }`}
-                >
-                  Pairs
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRankingView('players')}
-                  className={`rounded-md px-2.5 py-1 transition ${
-                    rankingView === 'players'
-                      ? 'bg-white text-emerald-950 shadow-2xs'
-                      : 'text-stone-600'
-                  }`}
-                >
-                  Players
-                </button>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {clubs && (
+                <div className="inline-flex rounded-lg bg-stone-200/70 p-0.5 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setClubFilter('all')}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      clubFilter === 'all'
+                        ? 'bg-white text-emerald-950 shadow-2xs'
+                        : 'text-stone-600'
+                    }`}
+                  >
+                    All
+                  </button>
+                  {clubs.map((club, idx) => (
+                    <button
+                      key={club.id}
+                      type="button"
+                      onClick={() => setClubFilter(club.id)}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                        clubFilter === club.id
+                          ? idx === 0
+                            ? 'bg-emerald-900 text-lime-200 shadow-2xs'
+                            : 'bg-sky-900 text-sky-100 shadow-2xs'
+                          : 'text-stone-600'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          idx === 0 ? 'bg-emerald-500' : 'bg-sky-500'
+                        }`}
+                      />
+                      {club.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {isFixedDoubles && (
+                <div className="inline-flex rounded-lg bg-stone-200/70 p-0.5 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setRankingView('pairs')}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      rankingView === 'pairs'
+                        ? 'bg-white text-emerald-950 shadow-2xs'
+                        : 'text-stone-600'
+                    }`}
+                  >
+                    Pairs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRankingView('players')}
+                    className={`rounded-md px-2.5 py-1 transition ${
+                      rankingView === 'players'
+                        ? 'bg-white text-emerald-950 shadow-2xs'
+                        : 'text-stone-600'
+                    }`}
+                  >
+                    Players
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {!scored && session.matchHistory.length > 0 && (
@@ -430,12 +644,30 @@ export function SessionResultsView({
                               : `#${row.rank}`}
                     </td>
                     <td className="px-4 py-3 font-bold text-stone-900">
-                      {row.label}
-                      {row.isPaused && (
-                        <span className="ml-2 rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-bold text-stone-600">
-                          Paused
-                        </span>
-                      )}
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        <span>{row.label}</span>
+                        {clubs && row.clubId && (() => {
+                          const club = getClubById(session, row.clubId);
+                          const idx = getClubIndex(session, row.clubId);
+                          if (!club) return null;
+                          return (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                idx === 0
+                                  ? 'bg-emerald-100 text-emerald-900'
+                                  : 'bg-sky-100 text-sky-900'
+                              }`}
+                            >
+                              {club.name}
+                            </span>
+                          );
+                        })()}
+                        {row.isPaused && (
+                          <span className="rounded-full bg-stone-200 px-2 py-0.5 text-[10px] font-bold text-stone-600">
+                            Paused
+                          </span>
+                        )}
+                      </span>
                     </td>
                     <td className="px-4 py-3 text-right font-semibold text-stone-700">
                       {row.gamesPlayed}

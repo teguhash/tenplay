@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MatchScore, MatchWinner, Session, SetupConfig } from './types';
 import {
   addCourt,
@@ -35,15 +35,21 @@ import {
 import {
   collectKnownPlayerNames,
   loadArchive,
+  getRunningSessions,
   loadKnownPlayers,
-  loadSession,
+  loadLastSessionId,
+  loadSessions,
   mergeArchivedSessions,
+  pickInitialSessionId,
   rememberPlayerNames,
   removeArchivedSession,
+  removeSession,
   saveArchive,
   saveKnownPlayers,
-  saveSession,
+  saveLastSessionId,
+  saveSessions,
   upsertArchivedSession,
+  upsertSession,
 } from './engine/storage';
 import {
   decodeSessionFromShareHash,
@@ -52,6 +58,21 @@ import {
   triggerJsonDownload,
   type TenplayExportPayload,
 } from './engine/transfer';
+import {
+  generateShareId,
+  generateWriteSecret,
+  getConfiguredRelayUrl,
+  loadCustomRelayUrl,
+  loadLiveShares,
+  parseSpectatorHash,
+  prepareSessionForShare,
+  publishLiveSession,
+  saveCustomRelayUrl,
+  saveLiveShares,
+  stopLiveSession,
+  type LiveShareRecord,
+  type SpectatorRoute,
+} from './engine/liveShare';
 import { HomePage } from './components/HomePage';
 import { PastSessionsPage } from './components/PastSessionsPage';
 import { HowToPage } from './components/HowToPage';
@@ -59,6 +80,11 @@ import { SetupScreen } from './components/SetupScreen';
 import { SessionView } from './components/SessionView';
 import { SessionResultsView } from './components/SessionResultsView';
 import { DataTransferModal } from './components/DataTransferModal';
+import {
+  ShareSessionModal,
+  type LiveShareSyncState,
+} from './components/ShareSessionModal';
+import { SpectatorView } from './components/SpectatorView';
 import { track, trackScreen } from './analytics';
 
 /** Wrap a handler so calling it also records a named analytics event. */
@@ -71,11 +97,34 @@ function act<A extends unknown[]>(event: string, fn: (...args: A) => void) {
 
 type AppScreen = 'home' | 'setup' | 'past' | 'session' | 'howto';
 
-export function App() {
-  const [session, setSession] = useState<Session | null>(() => loadSession());
-  const [screen, setScreen] = useState<AppScreen>(() =>
-    loadSession() ? 'session' : 'home',
+interface InitialSessionState {
+  sessions: Session[];
+  currentSessionId: string | null;
+}
+
+function loadInitialSessionState(): InitialSessionState {
+  const loaded = loadSessions();
+  const currentSessionId = pickInitialSessionId(loaded, loadLastSessionId());
+  // Finished sessions only stay open while their results are on screen.
+  const sessions = loaded.filter(
+    (s) => s.status === 'active' || s.id === currentSessionId,
   );
+  return { sessions, currentSessionId };
+}
+
+export function App() {
+  const [initial] = useState(loadInitialSessionState);
+  const [sessions, setSessions] = useState<Session[]>(initial.sessions);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(
+    initial.currentSessionId,
+  );
+  const [screen, setScreen] = useState<AppScreen>(
+    initial.currentSessionId ? 'session' : 'home',
+  );
+  const session = currentSessionId
+    ? (sessions.find((s) => s.id === currentSessionId) ?? null)
+    : null;
+  const runningSessions = useMemo(() => getRunningSessions(sessions), [sessions]);
   const [archive, setArchive] = useState<Session[]>(() => loadArchive());
   const [savedKnownPlayers, setSavedKnownPlayers] = useState<string[]>(() =>
     loadKnownPlayers(),
@@ -92,20 +141,43 @@ export function App() {
     tab: 'transfer',
     pendingImport: null,
   });
+  const [spectatorRoute, setSpectatorRoute] = useState<SpectatorRoute | null>(
+    () => parseSpectatorHash(window.location.hash),
+  );
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [liveShares, setLiveShares] = useState<Record<string, LiveShareRecord>>(
+    () => loadLiveShares(),
+  );
+  const [customRelayUrl, setCustomRelayUrl] = useState<string | null>(() =>
+    loadCustomRelayUrl(),
+  );
+  const [liveSyncStates, setLiveSyncStates] = useState<
+    Record<string, LiveShareSyncState>
+  >({});
+  const lastSyncedPayloadRef = useRef<Record<string, string>>({});
+  const syncTimersRef = useRef<Record<string, number>>({});
 
-  const currentScreen = viewingArchivedId
-    ? 'archived_results'
-    : screen === 'session' && session?.status === 'finished'
-      ? 'results'
-      : screen;
+  const effectiveRelayUrl = getConfiguredRelayUrl() ?? customRelayUrl;
+
+  const currentScreen = spectatorRoute
+    ? 'spectator'
+    : viewingArchivedId
+      ? 'archived_results'
+      : screen === 'session' && session?.status === 'finished'
+        ? 'results'
+        : screen;
 
   useEffect(() => {
     trackScreen(currentScreen);
   }, [currentScreen]);
 
   useEffect(() => {
-    saveSession(session);
-  }, [session]);
+    saveSessions(sessions);
+  }, [sessions]);
+
+  useEffect(() => {
+    saveLastSessionId(currentSessionId);
+  }, [currentSessionId]);
 
   useEffect(() => {
     saveArchive(archive);
@@ -115,11 +187,181 @@ export function App() {
     saveKnownPlayers(savedKnownPlayers);
   }, [savedKnownPlayers]);
 
-  // All known player names across saved history, archived sessions, and current session
-  const knownPlayerNames = useMemo(
-    () => collectKnownPlayerNames(savedKnownPlayers, archive, session),
-    [savedKnownPlayers, archive, session],
+  useEffect(() => {
+    saveLiveShares(liveShares);
+  }, [liveShares]);
+
+  // Listen to hash changes so opening a #live=... or #view=... link enters spectator mode
+  useEffect(() => {
+    const syncHash = () => {
+      const parsed = parseSpectatorHash(window.location.hash);
+      setSpectatorRoute(parsed);
+      if (parsed) {
+        track('spectator_opened', { kind: parsed.kind });
+      }
+    };
+    if (spectatorRoute) {
+      track('spectator_opened', { kind: spectatorRoute.kind });
+    }
+    window.addEventListener('hashchange', syncHash);
+    return () => window.removeEventListener('hashchange', syncHash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const pushLiveUpdate = useCallback(
+    async (targetSession: Session, record: LiveShareRecord) => {
+      const serialized = JSON.stringify(prepareSessionForShare(targetSession));
+      setLiveSyncStates((prev) => ({
+        ...prev,
+        [targetSession.id]: {
+          status: 'syncing',
+          lastSyncedAt: prev[targetSession.id]?.lastSyncedAt ?? record.lastSyncedAt,
+          viewers: prev[targetSession.id]?.viewers ?? 0,
+          error: null,
+        },
+      }));
+
+      const res = await publishLiveSession({
+        relayUrl: record.relayUrl,
+        shareId: record.shareId,
+        writeSecret: record.writeSecret,
+        session: targetSession,
+      });
+
+      if (res.ok) {
+        lastSyncedPayloadRef.current[targetSession.id] = serialized;
+        setLiveShares((prev) => {
+          const cur = prev[targetSession.id];
+          if (!cur || cur.shareId !== record.shareId) return prev;
+          return {
+            ...prev,
+            [targetSession.id]: { ...cur, lastSyncedAt: res.updatedAt },
+          };
+        });
+        setLiveSyncStates((prev) => ({
+          ...prev,
+          [targetSession.id]: {
+            status: 'synced',
+            lastSyncedAt: res.updatedAt,
+            viewers: res.viewers,
+            error: null,
+          },
+        }));
+      } else {
+        setLiveSyncStates((prev) => ({
+          ...prev,
+          [targetSession.id]: {
+            status: 'error',
+            lastSyncedAt: prev[targetSession.id]?.lastSyncedAt ?? record.lastSyncedAt,
+            viewers: prev[targetSession.id]?.viewers ?? 0,
+            error: res.error,
+          },
+        }));
+      }
+    },
+    [],
   );
+
+  // Debounced auto-sync for every session that currently has an active live share link
+  useEffect(() => {
+    if (spectatorRoute) return;
+    const entries = Object.entries(liveShares);
+    if (entries.length === 0) return;
+
+    const findSession = (id: string) =>
+      sessions.find((s) => s.id === id) ?? archive.find((s) => s.id === id);
+
+    for (const [sessionId, record] of entries) {
+      const target = findSession(sessionId);
+      if (!target) continue;
+      const serialized = JSON.stringify(prepareSessionForShare(target));
+      if (lastSyncedPayloadRef.current[sessionId] === serialized) continue;
+
+      const existingTimer = syncTimersRef.current[sessionId];
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+
+      syncTimersRef.current[sessionId] = window.setTimeout(() => {
+        delete syncTimersRef.current[sessionId];
+        void pushLiveUpdate(target, record);
+      }, 650);
+    }
+  }, [sessions, archive, liveShares, spectatorRoute, pushLiveUpdate]);
+
+  // Retry failed/pending live syncs when regaining connectivity
+  useEffect(() => {
+    if (spectatorRoute) return;
+    const handleOnline = () => {
+      for (const [sessionId, record] of Object.entries(liveShares)) {
+        const target =
+          sessions.find((s) => s.id === sessionId) ??
+          archive.find((s) => s.id === sessionId);
+        if (!target) continue;
+        const serialized = JSON.stringify(prepareSessionForShare(target));
+        if (lastSyncedPayloadRef.current[sessionId] !== serialized) {
+          void pushLiveUpdate(target, record);
+        }
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [sessions, archive, liveShares, spectatorRoute, pushLiveUpdate]);
+
+  // Clear pending sync timers on unmount
+  useEffect(() => {
+    const timers = syncTimersRef.current;
+    return () => {
+      for (const id of Object.values(timers)) {
+        window.clearTimeout(id);
+      }
+    };
+  }, []);
+
+  // All known player names across saved history, archived sessions, and open sessions
+  const knownPlayerNames = useMemo(
+    () => collectKnownPlayerNames(savedKnownPlayers, archive, sessions),
+    [savedKnownPlayers, archive, sessions],
+  );
+
+  /** Apply an engine update to one open session. */
+  const updateSession = (id: string, fn: (s: Session) => Session) => {
+    setSessions((prev) => prev.map((s) => (s.id === id ? fn(s) : s)));
+  };
+
+  /** Like updateSession, but keeps Past Sessions in sync if the session is finished. */
+  const updateSessionAndArchive = (
+    id: string,
+    fn: (s: Session) => Session,
+  ) => {
+    const target = sessions.find((s) => s.id === id);
+    if (!target) return;
+    const updated = fn(target);
+    updateSession(id, () => updated);
+    if (updated.status === 'finished') {
+      setArchive((arch) =>
+        updated.matchHistory.length > 0
+          ? upsertArchivedSession(arch, updated)
+          : removeArchivedSession(arch, updated.id),
+      );
+    }
+  };
+
+  const openSession = (id: string) => {
+    setViewingArchivedId(null);
+    setCurrentSessionId(id);
+    setScreen('session');
+  };
+
+  /** Close a session the user is leaving: archive it if it has matches, then drop it. */
+  const closeFinishedSession = (target: Session) => {
+    rememberNames(target.players.map((p) => p.name));
+    if (target.matchHistory.length > 0) {
+      setArchive((prev) => upsertArchivedSession(prev, target));
+    }
+    setSessions((prev) => removeSession(prev, target.id));
+    if (currentSessionId === target.id) setCurrentSessionId(null);
+  };
 
   // Detect shared session transfer links (#import=...) on initial load
   useEffect(() => {
@@ -161,37 +403,34 @@ export function App() {
   };
 
   const handleStartSession = (config: SetupConfig) => {
-    if (session) {
-      rememberNames(session.players.map((p) => p.name));
-      if (session.matchHistory.length > 0) {
-        setArchive((prev) => upsertArchivedSession(prev, session));
-      }
-    }
     const created = createSession(config, { autoAssign: true });
     track('session_started', {
+      session_type: created.sessionType,
       mode: config.mode,
       partner_mode: config.partnerMode,
       court_flow: config.courtFlow,
       auto_assign_next: config.autoAssignNext ?? null,
       player_count: config.playerNames.length,
       court_count: config.courtNames.length,
+      running_sessions: runningSessions.length + 1,
     });
     rememberNames(created.players.map((p) => p.name));
-    setSession(created);
-    setViewingArchivedId(null);
-    setScreen('session');
+    setSessions((prev) => upsertSession(prev, created));
+    openSession(created.id);
   };
 
   const handleFinishSession = () => {
     if (!session) return;
     const finished = finishSession(session);
     track('session_finished', {
+      session_type: finished.sessionType,
       match_count: finished.matchHistory.length,
       player_count: finished.players.length,
       duration_min: Math.round((Date.now() - session.createdAt) / 60000),
+      running_sessions: runningSessions.length - 1,
     });
     rememberNames(finished.players.map((p) => p.name));
-    setSession(finished);
+    updateSession(finished.id, () => finished);
     if (finished.matchHistory.length > 0) {
       setArchive((prev) => upsertArchivedSession(prev, finished));
     }
@@ -199,92 +438,200 @@ export function App() {
   };
 
   const handleGoHomeFromFinished = () => {
-    if (session) {
-      rememberNames(session.players.map((p) => p.name));
-      if (session.matchHistory.length > 0) {
-        setArchive((prev) => upsertArchivedSession(prev, session));
-      }
-      if (session.status === 'finished') {
-        setSession(null);
-      }
-    }
+    if (session?.status === 'finished') closeFinishedSession(session);
     setViewingArchivedId(null);
     setScreen('home');
   };
 
-  const handleNewSession = () => {
-    if (session) {
-      rememberNames(session.players.map((p) => p.name));
-      if (session.matchHistory.length > 0) {
-        setArchive((prev) => upsertArchivedSession(prev, session));
-      }
-      if (session.status === 'finished') {
-        setSession(null);
-      }
+  const handleLeaveSession = () => {
+    track('session_left', { running_sessions: runningSessions.length });
+    setViewingArchivedId(null);
+    setScreen('home');
+  };
+
+  const handleSwitchSession = (id: string) => {
+    track('session_switched', {
+      running_sessions: runningSessions.length,
+      same_session: id === currentSessionId,
+    });
+    openSession(id);
+  };
+
+  const handleStartLiveShare = async (
+    targetSession: Session,
+    relayUrl: string,
+  ) => {
+    const shareId = generateShareId();
+    const writeSecret = generateWriteSecret();
+    const now = Date.now();
+    const record: LiveShareRecord = {
+      sessionId: targetSession.id,
+      shareId,
+      writeSecret,
+      relayUrl,
+      createdAt: now,
+      lastSyncedAt: now,
+    };
+
+    setLiveSyncStates((prev) => ({
+      ...prev,
+      [targetSession.id]: {
+        status: 'syncing',
+        lastSyncedAt: null,
+        viewers: 0,
+        error: null,
+      },
+    }));
+
+    const res = await publishLiveSession({
+      relayUrl,
+      shareId,
+      writeSecret,
+      session: targetSession,
+    });
+
+    if (res.ok) {
+      lastSyncedPayloadRef.current[targetSession.id] = JSON.stringify(
+        prepareSessionForShare(targetSession),
+      );
+      setLiveShares((prev) => ({
+        ...prev,
+        [targetSession.id]: { ...record, lastSyncedAt: res.updatedAt },
+      }));
+      setLiveSyncStates((prev) => ({
+        ...prev,
+        [targetSession.id]: {
+          status: 'synced',
+          lastSyncedAt: res.updatedAt,
+          viewers: res.viewers,
+          error: null,
+        },
+      }));
+      track('live_share_started', {
+        session_type: targetSession.sessionType,
+        mode: targetSession.mode,
+      });
+    } else {
+      setLiveSyncStates((prev) => ({
+        ...prev,
+        [targetSession.id]: {
+          status: 'error',
+          lastSyncedAt: null,
+          viewers: 0,
+          error: res.error,
+        },
+      }));
     }
+  };
+
+  const handleSyncLiveShareNow = async (targetSession: Session) => {
+    const record = liveShares[targetSession.id];
+    if (!record) return;
+    await pushLiveUpdate(targetSession, record);
+  };
+
+  const handleStopLiveShare = async (sessionId: string) => {
+    const record = liveShares[sessionId];
+    const pendingTimer = syncTimersRef.current[sessionId];
+    if (pendingTimer !== undefined) {
+      window.clearTimeout(pendingTimer);
+      delete syncTimersRef.current[sessionId];
+    }
+    if (record) {
+      await stopLiveSession({
+        relayUrl: record.relayUrl,
+        shareId: record.shareId,
+        writeSecret: record.writeSecret,
+      });
+      track('live_share_stopped');
+    }
+    delete lastSyncedPayloadRef.current[sessionId];
+    setLiveShares((prev) => {
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    setLiveSyncStates((prev) => {
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+  };
+
+  const handleSaveCustomRelayUrl = (url: string | null) => {
+    saveCustomRelayUrl(url);
+    setCustomRelayUrl(url);
+  };
+
+  const handleExitSpectator = () => {
+    window.history.replaceState(
+      null,
+      '',
+      window.location.pathname + window.location.search,
+    );
+    setSpectatorRoute(null);
+  };
+
+  const handleDiscardRunningSession = (id: string) => {
+    const target = sessions.find((s) => s.id === id);
+    if (!target) return;
+    track('running_session_discarded', {
+      match_count: target.matchHistory.length,
+      running_sessions: runningSessions.length - 1,
+    });
+    if (liveShares[id]) {
+      void handleStopLiveShare(id);
+    }
+    rememberNames(target.players.map((p) => p.name));
+    setSessions((prev) => removeSession(prev, id));
+    if (currentSessionId === id) setCurrentSessionId(null);
+  };
+
+  const handleNewSession = () => {
+    if (session?.status === 'finished') closeFinishedSession(session);
     setViewingArchivedId(null);
     setScreen('setup');
   };
 
-  const handleAddPlayer = (name: string) => {
+  const handleAddPlayer = (name: string, clubId?: string) => {
+    if (!session) return;
     rememberNames([name]);
-    setSession((s) => (s ? addPlayer(s, name) : s));
+    updateSession(session.id, (s) => addPlayer(s, name, Date.now(), clubId));
   };
 
-  const handleAddFixedPair = (a: string, b: string) => {
+  const handleAddFixedPair = (a: string, b: string, clubId?: string) => {
+    if (!session) return;
     rememberNames([a, b]);
-    setSession((s) => (s ? addFixedPair(s, a, b) : s));
+    updateSession(session.id, (s) => addFixedPair(s, a, b, Date.now(), clubId));
   };
 
   const handleUpdateCurrentMatchResult = (
     matchId: string,
     result: { score?: MatchScore; winner?: MatchWinner },
   ) => {
-    setSession((prev) => {
-      if (!prev) return prev;
-      const updated = updateMatchResult(prev, matchId, result);
-      if (updated.status === 'finished' && updated.matchHistory.length > 0) {
-        setArchive((arch) => upsertArchivedSession(arch, updated));
-      }
-      return updated;
-    });
+    if (!session) return;
+    updateSessionAndArchive(session.id, (s) =>
+      updateMatchResult(s, matchId, result),
+    );
   };
 
   const handleUndoCurrentLastMatch = () => {
-    setSession((prev) => {
-      if (!prev) return prev;
-      const updated = undoLastMatch(prev);
-      if (updated.status === 'finished') {
-        setArchive((arch) =>
-          updated.matchHistory.length > 0
-            ? upsertArchivedSession(arch, updated)
-            : removeArchivedSession(arch, updated.id),
-        );
-      }
-      return updated;
-    });
+    if (!session) return;
+    updateSessionAndArchive(session.id, undoLastMatch);
   };
 
   const handleCompleteCurrentPausedMatch = (pausedMatchId: string) => {
-    setSession((prev) => {
-      if (!prev) return prev;
-      const updated = completePausedMatch(prev, pausedMatchId);
-      if (updated.status === 'finished' && updated.matchHistory.length > 0) {
-        setArchive((arch) => upsertArchivedSession(arch, updated));
-      }
-      return updated;
-    });
+    if (!session) return;
+    updateSessionAndArchive(session.id, (s) =>
+      completePausedMatch(s, pausedMatchId),
+    );
   };
 
   const handleDiscardCurrentPausedMatch = (pausedMatchId: string) => {
-    setSession((prev) => {
-      if (!prev) return prev;
-      const updated = discardPausedMatch(prev, pausedMatchId);
-      if (updated.status === 'finished' && updated.matchHistory.length > 0) {
-        setArchive((arch) => upsertArchivedSession(arch, updated));
-      }
-      return updated;
-    });
+    if (!session) return;
+    updateSessionAndArchive(session.id, (s) =>
+      discardPausedMatch(s, pausedMatchId),
+    );
   };
 
   const handleUpdateArchivedMatchResult = (
@@ -347,15 +694,14 @@ export function App() {
     );
   };
 
-  const handleImportSessionAsCurrent = (imported: Session) => {
-    track('session_imported', { target: 'current' });
+  const handleImportSessionAsRunning = (imported: Session) => {
+    track('session_imported', {
+      target: 'running',
+      running_sessions: runningSessions.length,
+    });
     rememberNames(imported.players.map((p) => p.name));
-    if (session && session.id !== imported.id && session.matchHistory.length > 0) {
-      setArchive((prev) => upsertArchivedSession(prev, session));
-    }
-    setViewingArchivedId(null);
-    setSession(imported);
-    setScreen('session');
+    setSessions((prev) => upsertSession(prev, imported));
+    openSession(imported.id);
     if (imported.status === 'finished' && imported.matchHistory.length > 0) {
       setArchive((prev) => upsertArchivedSession(prev, imported));
     }
@@ -368,43 +714,41 @@ export function App() {
   };
 
   const handleImportBackup = (
-    backupCurrent: Session | null,
+    backupRunning: Session[],
     backupArchive: Session[],
-    replaceCurrent: boolean,
+    loadRunning: boolean,
   ) => {
     track('backup_imported', {
-      session_count: backupArchive.length + (backupCurrent ? 1 : 0),
-      replace_current: replaceCurrent,
+      session_count: backupArchive.length + backupRunning.length,
+      running_count: backupRunning.length,
+      load_running: loadRunning,
     });
-    const allImportedNames = [
-      ...(backupCurrent?.players.map((p) => p.name) ?? []),
-      ...backupArchive.flatMap((s) => s.players.map((p) => p.name)),
-    ];
-    rememberNames(allImportedNames);
+    rememberNames(
+      [...backupRunning, ...backupArchive].flatMap((s) =>
+        s.players.map((p) => p.name),
+      ),
+    );
 
     const incomingArchive = [...backupArchive];
-    if (backupCurrent && !replaceCurrent && backupCurrent.matchHistory.length > 0) {
-      incomingArchive.push(backupCurrent);
+    const toOpen: Session[] = [];
+    for (const item of backupRunning) {
+      if (loadRunning && item.status === 'active') {
+        toOpen.push(item);
+      } else if (item.matchHistory.length > 0) {
+        incomingArchive.push(item);
+      }
     }
 
-    setArchive((prev) => {
-      let base = prev;
-      if (
-        replaceCurrent &&
-        session &&
-        backupCurrent &&
-        session.id !== backupCurrent.id &&
-        session.matchHistory.length > 0
-      ) {
-        base = upsertArchivedSession(base, session);
-      }
-      return mergeArchivedSessions(base, incomingArchive).merged;
-    });
+    setArchive((prev) => mergeArchivedSessions(prev, incomingArchive).merged);
 
-    if (replaceCurrent && backupCurrent) {
+    if (toOpen.length > 0) {
+      setSessions((prev) => toOpen.reduce(upsertSession, prev));
       setViewingArchivedId(null);
-      setSession(backupCurrent);
-      setScreen('session');
+      if (toOpen.length === 1) {
+        openSession(toOpen[0].id);
+      } else {
+        setScreen('home');
+      }
     }
   };
 
@@ -419,6 +763,30 @@ export function App() {
   const viewingArchivedSession = viewingArchivedId
     ? archive.find((a) => a.id === viewingArchivedId) ?? null
     : null;
+
+  if (spectatorRoute) {
+    return (
+      <SpectatorView
+        route={spectatorRoute}
+        defaultRelayUrl={effectiveRelayUrl}
+        onExitSpectator={handleExitSpectator}
+      />
+    );
+  }
+
+  const activeShareTarget =
+    viewingArchivedSession ?? (screen === 'session' ? session : null);
+  const activeShareRecord = activeShareTarget
+    ? (liveShares[activeShareTarget.id] ?? null)
+    : null;
+  const activeShareSyncState: LiveShareSyncState = activeShareTarget
+    ? (liveSyncStates[activeShareTarget.id] ?? {
+        status: activeShareRecord ? 'synced' : 'idle',
+        lastSyncedAt: activeShareRecord?.lastSyncedAt ?? null,
+        viewers: 0,
+        error: null,
+      })
+    : { status: 'idle', lastSyncedAt: null, viewers: 0, error: null };
 
   let mainContent: React.ReactNode;
 
@@ -438,6 +806,8 @@ export function App() {
         onNewSession={handleNewSession}
         onExportJson={() => handleExportSingleSession(viewingArchivedSession)}
         onOpenTransfer={openTransferModal}
+        onOpenShare={() => setShareModalOpen(true)}
+        isLiveSharing={Boolean(liveShares[viewingArchivedSession.id])}
         onUndoLastMatch={act('match_undone', () =>
           handleUndoArchivedLastMatch(viewingArchivedSession.id))}
         onUpdateMatchResult={act('match_result_edited', (matchId, result) =>
@@ -485,12 +855,12 @@ export function App() {
       <SessionResultsView
         session={session}
         onGoHome={handleGoHomeFromFinished}
-        onBackOrResume={() =>
-          setSession((s) => (s ? reopenSession(s) : s))
-        }
+        onBackOrResume={() => updateSession(session.id, reopenSession)}
         onNewSession={handleNewSession}
         onExportJson={() => handleExportSingleSession(session)}
         onOpenTransfer={openTransferModal}
+        onOpenShare={() => setShareModalOpen(true)}
+        isLiveSharing={Boolean(liveShares[session.id])}
         onUndoLastMatch={act('match_undone', handleUndoCurrentLastMatch)}
         onUpdateMatchResult={act('match_result_edited', handleUpdateCurrentMatchResult)}
         onCompletePausedMatch={act('paused_match_completed', handleCompleteCurrentPausedMatch)}
@@ -498,71 +868,77 @@ export function App() {
       />
     );
   } else if (screen === 'session' && session) {
+    const upd = (fn: (s: Session) => Session) => updateSession(session.id, fn);
     mainContent = (
       <SessionView
+        key={session.id}
         session={session}
         knownPlayerNames={knownPlayerNames}
         onAddPlayer={act('player_added', handleAddPlayer)}
         onAddFixedPair={act('fixed_pair_added', handleAddFixedPair)}
         onPairPlayers={act('players_paired', (idA, idB) =>
-          setSession((s) => (s ? pairPlayers(s, idA, idB) : s)))}
+          upd((s) => pairPlayers(s, idA, idB)))}
         onUnpairPlayers={act('players_unpaired', (pairId) =>
-          setSession((s) => (s ? unpairPlayers(s, pairId) : s)))}
+          upd((s) => unpairPlayers(s, pairId)))}
         onTogglePlayerStatus={act('player_status_toggled', (playerId) =>
-          setSession((s) => (s ? togglePlayerStatus(s, playerId) : s)))}
+          upd((s) => togglePlayerStatus(s, playerId)))}
         onRemovePlayer={act('player_removed', (playerId) =>
-          setSession((s) => (s ? removePlayer(s, playerId) : s)))}
-        onAddCourt={act('court_added', () => setSession((s) => (s ? addCourt(s) : s)))}
+          upd((s) => removePlayer(s, playerId)))}
+        onAddCourt={act('court_added', () => upd((s) => addCourt(s)))}
         onRemoveCourt={act('court_removed', (courtId) =>
-          setSession((s) => (s ? removeCourt(s, courtId) : s)))}
+          upd((s) => removeCourt(s, courtId)))}
         onRenameCourt={act('court_renamed', (courtId, name) =>
-          setSession((s) => (s ? renameCourt(s, courtId, name) : s)))}
+          upd((s) => renameCourt(s, courtId, name)))}
         onSetCourtFlow={(flow) => {
           track('court_flow_changed', { flow });
-          setSession((s) => (s ? setCourtFlow(s, flow) : s));
+          upd((s) => setCourtFlow(s, flow));
         }}
         onSetAutoAssignNext={(enabled) => {
           track('auto_assign_toggled', { enabled });
-          setSession((s) => (s ? setAutoAssignNext(s, enabled) : s));
+          upd((s) => setAutoAssignNext(s, enabled));
         }}
         onReshuffleUpcoming={act('upcoming_reshuffled', () =>
-          setSession((s) => (s ? reshuffleUpcoming(s) : s)))}
+          upd((s) => reshuffleUpcoming(s)))}
         onAssignCourt={act('court_assigned', (courtId) =>
-          setSession((s) => (s ? assignCourt(s, courtId) : s)))}
+          upd((s) => assignCourt(s, courtId)))}
         onAssignAllOpen={act('all_courts_assigned', () =>
-          setSession((s) => (s ? assignAllOpenCourts(s) : s)))}
-        onStartNextRound={act('next_round_started', () => setSession((s) => (s ? startNextRound(s) : s)))}
+          upd((s) => assignAllOpenCourts(s)))}
+        onStartNextRound={act('next_round_started', () => upd((s) => startNextRound(s)))}
         onRerollCourt={act('court_rerolled', (courtId) =>
-          setSession((s) => (s ? rerollCourt(s, courtId) : s)))}
+          upd((s) => rerollCourt(s, courtId)))}
         onSwapPlayer={act('player_swapped', (courtId, outId, inId) =>
-          setSession((s) => (s ? swapPlayerInMatch(s, courtId, outId, inId) : s)))}
+          upd((s) => swapPlayerInMatch(s, courtId, outId, inId)))}
         onCancelCourt={act('match_cancelled', (courtId) =>
-          setSession((s) => (s ? cancelCourtMatch(s, courtId) : s)))}
+          upd((s) => cancelCourtMatch(s, courtId)))}
         onPauseMatch={act('match_paused', (courtId) =>
-          setSession((s) => (s ? pauseCourtMatch(s, courtId) : s)))}
+          upd((s) => pauseCourtMatch(s, courtId)))}
         onResumePausedMatch={act('paused_match_resumed', (pmId) =>
-          setSession((s) => (s ? resumePausedMatch(s, pmId) : s)))}
+          upd((s) => resumePausedMatch(s, pmId)))}
         onCompletePausedMatch={act('paused_match_completed', handleCompleteCurrentPausedMatch)}
         onDiscardPausedMatch={act('paused_match_discarded', handleDiscardCurrentPausedMatch)}
         onUpdateLiveScore={(courtId, updater) =>
-          setSession((s) => (s ? updateCourtLiveScore(s, courtId, updater) : s))
+          upd((s) => updateCourtLiveScore(s, courtId, updater))
         }
         onCompleteMatch={act('match_finished', (courtId, result) =>
-          setSession((s) => (s ? completeMatch(s, courtId, result) : s)))}
+          upd((s) => completeMatch(s, courtId, result)))}
         onUndoLastMatch={act('match_undone', handleUndoCurrentLastMatch)}
         onUpdateMatchResult={act('match_result_edited', handleUpdateCurrentMatchResult)}
         onFinishSession={handleFinishSession}
         onRenameSession={act('session_renamed', (newName) =>
-          setSession((s) => (s ? renameSession(s, newName) : s)))}
+          upd((s) => renameSession(s, newName)))}
         onOpenTransfer={openTransferModal}
+        onOpenShare={() => setShareModalOpen(true)}
+        isLiveSharing={Boolean(liveShares[session.id])}
+        onGoHome={handleLeaveSession}
       />
     );
   } else {
     mainContent = (
       <HomePage
-        activeSession={session?.status === 'active' ? session : null}
+        runningSessions={runningSessions}
         archiveCount={archive.length}
-        onResumeActiveSession={() => setScreen('session')}
+        onOpenSession={handleSwitchSession}
+        onDiscardSession={handleDiscardRunningSession}
         onStartNewSession={() => setScreen('setup')}
         onOpenPastSessions={() => setScreen('past')}
         onOpenHowTo={() => setScreen('howto')}
@@ -578,15 +954,29 @@ export function App() {
         key={`${transferModal.open}-${transferModal.tab}-${transferModal.pendingImport ? 'imp' : 'none'}`}
         isOpen={transferModal.open}
         initialTab={transferModal.tab}
-        currentSession={viewingArchivedSession ?? session}
+        currentSession={activeShareTarget}
+        runningSessions={runningSessions}
         archive={archive}
         pendingImport={transferModal.pendingImport}
         onClose={closeTransferModal}
-        onImportSessionAsCurrent={handleImportSessionAsCurrent}
+        onImportSessionAsRunning={handleImportSessionAsRunning}
         onImportSessionToArchive={handleImportSessionToArchive}
         onImportBackup={handleImportBackup}
         onViewArchivedSession={(s) => setViewingArchivedId(s.id)}
         onDeleteArchivedSession={handleDeleteArchivedSession}
+      />
+      <ShareSessionModal
+        isOpen={shareModalOpen}
+        session={activeShareTarget}
+        liveShare={activeShareRecord}
+        syncState={activeShareSyncState}
+        relayUrl={effectiveRelayUrl}
+        onClose={() => setShareModalOpen(false)}
+        onStartLiveShare={handleStartLiveShare}
+        onSyncLiveShareNow={handleSyncLiveShareNow}
+        onStopLiveShare={handleStopLiveShare}
+        onSaveCustomRelayUrl={handleSaveCustomRelayUrl}
+        onSnapshotCopied={() => track('snapshot_link_copied')}
       />
     </>
   );
