@@ -117,7 +117,9 @@ const sections: Section[] = [
             waiting.
           </>,
           <>
-            <Ui>Reroll</Ui> shuffles that court's lineup. <Ui>Hold</Ui> pauses
+            <Ui>Reroll</Ui> brings in different players when someone waiting
+            has played as few games, otherwise it reshuffles the teams.{' '}
+            <Ui>Hold</Ui> pauses
             an unfinished match and keeps its score for later.{' '}
             <Ui>Cancel</Ui> clears the match without counting it.
           </>,
