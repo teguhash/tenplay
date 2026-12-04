@@ -150,6 +150,16 @@ export interface Session {
   courts: Court[];
   pausedMatches?: PausedMatch[];
   matchHistory: CompletedMatch[];
+  /**
+   * Host-computed Up Next forecast, attached only to live/snapshot share payloads
+   * so spectators show exactly what the host sees (even on a different app build).
+   */
+  sharedUpcoming?: SharedUpcoming;
+}
+
+export interface SharedUpcoming {
+  matches: UpcomingMatchPreview[];
+  rounds: UpcomingRoundPreview[];
 }
 
 export interface PlayerStats {

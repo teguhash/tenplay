@@ -327,3 +327,39 @@ describe('live share HTTP client and local storage', () => {
     expect(loadLiveShares()).toEqual({ sess_1: record });
   });
 });
+
+describe('shared Up Next forecast', () => {
+  it('attaches the host forecast and keeps it stable across device clocks', async () => {
+    const { createSession, assignCourt } = await import('./session');
+    const { previewUpcomingMatches, makeSeededRng } = await import('./scheduler');
+    const { prepareSessionForShare: prep } = await import('./liveShare');
+    let s = createSession(
+      {
+        mode: 'doubles',
+        partnerMode: 'random',
+        courtFlow: 'independent',
+        autoAssignNext: false,
+        courtNames: ['C1', 'C2'],
+        playerNames: Array.from({ length: 11 }, (_, i) => `P${i}`),
+      },
+      { rng: makeSeededRng(7) },
+    );
+    s = assignCourt(s, s.courts[0].id, { now: 1_000_000 });
+    s = assignCourt(s, s.courts[1].id, { now: 1_000_500 });
+
+    const shared = prep(s).sharedUpcoming;
+    expect(shared?.matches).toEqual(previewUpcomingMatches(s, 4));
+
+    // A spectator whose clock lags the host must still forecast the same order
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+      expect(previewUpcomingMatches(s, 4)).toEqual(shared?.matches);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Re-sharing replaces, rather than nests, a stale forecast
+    expect(prep({ ...s, sharedUpcoming: { matches: [], rounds: [] } }).sharedUpcoming)
+      .toEqual(shared);
+  });
+});

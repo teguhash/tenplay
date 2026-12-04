@@ -1,5 +1,6 @@
-import type { Session } from '../types';
+import type { Session, SharedUpcoming } from '../types';
 import { normalizeSession } from './storage';
+import { previewUpcomingMatches, previewUpcomingRounds } from './scheduler';
 
 export const LIVE_HASH_PREFIX = '#live=';
 export const VIEW_HASH_PREFIX = '#view=';
@@ -129,13 +130,24 @@ export function generateWriteSecret(byteLength = 24): string {
     .join('');
 }
 
+function computeSharedUpcoming(session: Session): SharedUpcoming | undefined {
+  if (session.status === 'finished') return undefined;
+  return session.courtFlow === 'independent'
+    ? { matches: previewUpcomingMatches(session, 4), rounds: [] }
+    : { matches: [], rounds: previewUpcomingRounds(session, 3) };
+}
+
 /**
  * Strips bulky point-by-point undo history from live scores before publishing
  * or encoding a read-only share snapshot. Spectators only need the current score.
+ * Also attaches the host's Up Next forecast so spectators never recompute it.
  */
 export function prepareSessionForShare(session: Session): Session {
+  const { sharedUpcoming: _stale, ...rest } = session;
+  const sharedUpcoming = computeSharedUpcoming(rest);
   return {
-    ...session,
+    ...rest,
+    ...(sharedUpcoming ? { sharedUpcoming } : {}),
     courts: session.courts.map((court) => {
       if (!court.currentMatch?.liveScore) return court;
       return {
