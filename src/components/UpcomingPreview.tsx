@@ -5,6 +5,7 @@ import {
   previewUpcomingMatches,
   previewUpcomingRounds,
 } from '../engine/scheduler';
+import { getClubIndex, getSessionClubs } from '../engine/stats';
 
 interface UpcomingPreviewProps {
   session: Session;
@@ -22,6 +23,7 @@ export function UpcomingPreview({
   onStartNextRoundNow,
 }: UpcomingPreviewProps) {
   const nameOf = (id: string) => playerById.get(id)?.name ?? 'Unknown';
+  const clubs = useMemo(() => getSessionClubs(session), [session]);
 
   const upcomingMatches = useMemo(() => {
     if (session.courtFlow !== 'independent') return [];
@@ -69,7 +71,11 @@ export function UpcomingPreview({
 
       {!hasPreviews ? (
         <div className="mt-3 rounded-xl border border-dashed border-stone-200 bg-stone-50/70 px-4 py-5 text-center text-xs text-stone-500">
-          Add more active {session.partnerMode === 'fixed' && session.mode === 'doubles' ? 'fixed pairs' : 'players'} to preview upcoming matches.
+          Add more active{' '}
+          {session.partnerMode === 'fixed' && session.mode === 'doubles'
+            ? 'fixed pairs'
+            : 'players'}
+          {clubs ? ' to both clubs' : ''} to preview upcoming matches.
         </div>
       ) : session.courtFlow === 'independent' ? (
         <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
@@ -115,14 +121,28 @@ export function UpcomingPreview({
 
                 <div className="mt-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0 flex-1 text-sm">
-                    <span className="font-bold text-emerald-950">
-                      {item.teamA.map(nameOf).join(' & ')}
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      {clubs && (
+                        <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                          {clubs[0].name}
+                        </span>
+                      )}
+                      <span className="font-bold text-emerald-950">
+                        {item.teamA.map(nameOf).join(' & ')}
+                      </span>
                     </span>
                     <span className="mx-1.5 text-xs font-black text-stone-400">
                       vs
                     </span>
-                    <span className="font-bold text-sky-950">
-                      {item.teamB.map(nameOf).join(' & ')}
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      {clubs && (
+                        <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-900">
+                          {clubs[1].name}
+                        </span>
+                      )}
+                      <span className="font-bold text-sky-950">
+                        {item.teamB.map(nameOf).join(' & ')}
+                      </span>
                     </span>
                   </div>
 
@@ -198,14 +218,28 @@ export function UpcomingPreview({
                         {m.courtName}
                       </div>
                       <div className="text-sm">
-                        <span className="font-bold text-emerald-950">
-                          {m.teamA.map(nameOf).join(' & ')}
+                        <span className="inline-flex flex-wrap items-center gap-1">
+                          {clubs && (
+                            <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                              {clubs[0].name}
+                            </span>
+                          )}
+                          <span className="font-bold text-emerald-950">
+                            {m.teamA.map(nameOf).join(' & ')}
+                          </span>
                         </span>
                         <span className="mx-1.5 text-[11px] font-black text-stone-400">
                           vs
                         </span>
-                        <span className="font-bold text-sky-950">
-                          {m.teamB.map(nameOf).join(' & ')}
+                        <span className="inline-flex flex-wrap items-center gap-1">
+                          {clubs && (
+                            <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-900">
+                              {clubs[1].name}
+                            </span>
+                          )}
+                          <span className="font-bold text-sky-950">
+                            {m.teamB.map(nameOf).join(' & ')}
+                          </span>
                         </span>
                       </div>
                     </div>
@@ -213,11 +247,33 @@ export function UpcomingPreview({
                 </div>
 
                 {round.restingPlayerIds.length > 0 && (
-                  <div className="mt-2 text-xs text-stone-500">
+                  <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-500">
                     <span className="font-semibold text-stone-600">
-                      Sitting out:{' '}
+                      Sitting out:
                     </span>
-                    {round.restingPlayerIds.map(nameOf).join(', ')}
+                    {clubs
+                      ? round.restingPlayerIds.map((pid) => {
+                          const p = playerById.get(pid);
+                          const cIdx = getClubIndex(session, p?.clubId);
+                          const dotCls =
+                            cIdx === 0
+                              ? 'bg-emerald-600'
+                              : cIdx === 1
+                                ? 'bg-sky-600'
+                                : 'bg-stone-400';
+                          return (
+                            <span
+                              key={pid}
+                              className="inline-flex items-center gap-1"
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${dotCls}`}
+                              />
+                              {nameOf(pid)}
+                            </span>
+                          );
+                        })
+                      : round.restingPlayerIds.map(nameOf).join(', ')}
                   </div>
                 )}
               </div>

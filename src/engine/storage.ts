@@ -1,4 +1,4 @@
-import type { Session } from '../types';
+import type { Club, FixedPair, Player, Session, SessionType } from '../types';
 import { SESSION_SCHEMA_VERSION } from './session';
 
 const STORAGE_KEY = 'tenplay.session.v1';
@@ -43,9 +43,63 @@ export function normalizeSession(raw: unknown): Session | null {
     return null;
   }
 
+  const rawClubs = Array.isArray(parsed.clubs)
+    ? parsed.clubs
+        .filter(
+          (c): c is Club =>
+            Boolean(c) &&
+            typeof c === 'object' &&
+            typeof c.id === 'string' &&
+            c.id.trim().length > 0 &&
+            typeof c.name === 'string',
+        )
+        .slice(0, 2)
+        .map((c, idx) => ({
+          id: c.id.trim(),
+          name: c.name.trim() || (idx === 0 ? 'Club A' : 'Club B'),
+        }))
+    : [];
+
+  const sessionType: SessionType =
+    parsed.sessionType === 'sparring' && rawClubs.length === 2
+      ? 'sparring'
+      : 'regular';
+  const clubs = sessionType === 'sparring' ? rawClubs : undefined;
+  const validClubIds = clubs ? new Set(clubs.map((c) => c.id)) : null;
+
+  const normalizedPlayers: Player[] = parsed.players.map((p) => {
+    if (!clubs || !validClubIds) {
+      return p;
+    }
+    const clubId =
+      typeof p.clubId === 'string' && validClubIds.has(p.clubId)
+        ? p.clubId
+        : clubs[0].id;
+    return { ...p, clubId };
+  });
+
+  const playerClubMap = new Map(normalizedPlayers.map((p) => [p.id, p.clubId]));
+  const rawPairs = Array.isArray(parsed.pairs) ? parsed.pairs : [];
+  const normalizedPairs: FixedPair[] = rawPairs.map((pair) => {
+    if (!clubs || !validClubIds) {
+      return pair;
+    }
+    const c0 = playerClubMap.get(pair.playerIds[0]);
+    const c1 = playerClubMap.get(pair.playerIds[1]);
+    const inferredClubId =
+      typeof pair.clubId === 'string' && validClubIds.has(pair.clubId)
+        ? pair.clubId
+        : c0 && c0 === c1
+          ? c0
+          : c0;
+    return inferredClubId ? { ...pair, clubId: inferredClubId } : pair;
+  });
+
   return {
     ...(parsed as Session),
     version: SESSION_SCHEMA_VERSION,
+    sessionType,
+    ...(clubs ? { clubs } : { clubs: undefined }),
     name:
       typeof parsed.name === 'string' && parsed.name.trim()
         ? parsed.name.trim()
@@ -61,7 +115,8 @@ export function normalizeSession(raw: unknown): Session | null {
       typeof parsed.scheduleSeed === 'number' ? parsed.scheduleSeed : 1001,
     currentRound:
       typeof parsed.currentRound === 'number' ? parsed.currentRound : 0,
-    pairs: Array.isArray(parsed.pairs) ? parsed.pairs : [],
+    players: normalizedPlayers,
+    pairs: normalizedPairs,
     pausedMatches: Array.isArray(parsed.pausedMatches)
       ? parsed.pausedMatches
       : [],

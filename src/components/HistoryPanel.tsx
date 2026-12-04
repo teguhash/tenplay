@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { CompletedMatch, MatchScore, MatchWinner, Player, Session } from '../types';
 import { formatSessionSummary } from '../engine/export';
+import { getSessionClubs } from '../engine/stats';
 
 interface HistoryPanelProps {
   session: Session;
@@ -32,6 +33,7 @@ export function HistoryPanel({
   const [scoreB, setScoreB] = useState('');
 
   const nameOf = (id: string) => playerById.get(id)?.name ?? 'Unknown';
+  const clubs = getSessionClubs(session);
   const reversedHistory = [...session.matchHistory].reverse();
 
   const handleCopySummary = async () => {
@@ -157,27 +159,37 @@ export function HistoryPanel({
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
                     <span
-                      className={`text-sm ${
+                      className={`inline-flex flex-wrap items-center gap-1.5 text-sm ${
                         match.winner === 'teamA'
                           ? 'font-extrabold text-emerald-900'
                           : 'font-semibold text-stone-800'
                       }`}
                     >
+                      {clubs && (
+                        <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-900">
+                          {clubs[0].name}
+                        </span>
+                      )}
                       {match.winner === 'teamA' && (
-                        <Trophy className="mr-1 inline h-3.5 w-3.5 text-amber-500" />
+                        <Trophy className="inline h-3.5 w-3.5 text-amber-500" />
                       )}
                       {teamA}
                     </span>
                     <span className="text-xs font-bold text-stone-400">vs</span>
                     <span
-                      className={`text-sm ${
+                      className={`inline-flex flex-wrap items-center gap-1.5 text-sm ${
                         match.winner === 'teamB'
                           ? 'font-extrabold text-sky-900'
                           : 'font-semibold text-stone-800'
                       }`}
                     >
+                      {clubs && (
+                        <span className="rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-extrabold text-sky-900">
+                          {clubs[1].name}
+                        </span>
+                      )}
                       {match.winner === 'teamB' && (
-                        <Trophy className="mr-1 inline h-3.5 w-3.5 text-amber-500" />
+                        <Trophy className="inline h-3.5 w-3.5 text-amber-500" />
                       )}
                       {teamB}
                     </span>
@@ -203,9 +215,9 @@ export function HistoryPanel({
                   ) : match.winner ? (
                     <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-900">
                       {match.winner === 'teamA'
-                        ? 'Team A won'
+                        ? `${clubs ? clubs[0].name : 'Team A'} won`
                         : match.winner === 'teamB'
-                          ? 'Team B won'
+                          ? `${clubs ? clubs[1].name : 'Team B'} won`
                           : 'Draw'}
                     </span>
                   ) : (

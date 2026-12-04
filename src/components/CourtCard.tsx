@@ -38,7 +38,12 @@ import {
   toggleLiveNoAd,
   undoLiveScore,
 } from '../engine/scoring';
-import { getCourtMode, playersRequiredForMode } from '../engine/stats';
+import {
+  getClubById,
+  getCourtMode,
+  getSessionClubs,
+  playersRequiredForMode,
+} from '../engine/stats';
 
 interface CourtCardProps {
   session: Session;
@@ -109,6 +114,7 @@ export function CourtCard({
 
   const match = court.currentMatch;
   const courtMode = getCourtMode(session, court.id);
+  const clubs = getSessionClubs(session);
   const liveScore = match?.liveScore ?? createInitialLiveScore();
   const hasLiveScore = hasNonZeroLiveScore(match?.liveScore);
   const hasMidGamePts = hasNonZeroLivePoints(match?.liveScore);
@@ -135,8 +141,18 @@ export function CourtCard({
   const teamALabel = match ? match.teamA.map(nameOf).join(' & ') : 'Team A';
   const teamBLabel = match ? match.teamB.map(nameOf).join(' & ') : 'Team B';
 
+  const swappingPlayerClubId = swappingPlayerId
+    ? playerById.get(swappingPlayerId)?.clubId
+    : undefined;
+  const swappingClub = clubs
+    ? getClubById(session, swappingPlayerClubId)
+    : undefined;
+
   const idleBenchPlayers = session.players.filter(
-    (p) => p.status === 'active' && !stats[p.id]?.isOnCourt,
+    (p) =>
+      p.status === 'active' &&
+      !stats[p.id]?.isOnCourt &&
+      (!clubs || !swappingPlayerClubId || p.clubId === swappingPlayerClubId),
   );
 
   const handleSaveRename = () => {
@@ -201,7 +217,7 @@ export function CourtCard({
   };
 
   const otherTeamPlayers =
-    match && swappingPlayerId
+    !clubs && match && swappingPlayerId
       ? match.teamA.includes(swappingPlayerId)
         ? match.teamB
         : match.teamA
@@ -291,6 +307,9 @@ export function CourtCard({
                     side: 'teamA' as const,
                     playerIds: match.teamA,
                     teamLabel: teamALabel,
+                    clubName: clubs?.[0].name,
+                    clubBadgeCls: 'bg-emerald-100/90 text-emerald-900',
+                    clubDotCls: 'bg-emerald-600',
                     pts: liveScore.pointsA,
                     colCls: 'bg-emerald-50/80',
                     plusPtCls:
@@ -301,6 +320,9 @@ export function CourtCard({
                     side: 'teamB' as const,
                     playerIds: match.teamB,
                     teamLabel: teamBLabel,
+                    clubName: clubs?.[1].name,
+                    clubBadgeCls: 'bg-sky-100/90 text-sky-900',
+                    clubDotCls: 'bg-sky-600',
                     pts: liveScore.pointsB,
                     colCls: 'bg-sky-50/80',
                     plusPtCls: 'bg-sky-900 text-sky-100 hover:bg-sky-800',
@@ -312,8 +334,20 @@ export function CourtCard({
                   key={col.side}
                   className={`flex flex-col justify-between gap-2.5 rounded-xl p-2.5 ${col.colCls}`}
                 >
-                  {/* Player Names */}
+                  {/* Club Badge + Player Names */}
                   <div className="space-y-0.5">
+                    {col.clubName && (
+                      <div className="mb-1 flex justify-center">
+                        <span
+                          className={`inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${col.clubBadgeCls}`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${col.clubDotCls}`}
+                          />
+                          <span className="truncate">{col.clubName}</span>
+                        </span>
+                      </div>
+                    )}
                     {col.playerIds.map((pid) => renderPlayerButton(pid))}
                   </div>
 
@@ -580,7 +614,9 @@ export function CourtCard({
                 {idleBenchPlayers.length > 0 && (
                   <div className="mt-2">
                     <div className="mb-1 text-[11px] font-semibold text-stone-500">
-                      Waiting players
+                      {swappingClub
+                        ? `Waiting players (${swappingClub.name})`
+                        : 'Waiting players'}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {idleBenchPlayers.map((p) => (
@@ -600,7 +636,7 @@ export function CourtCard({
                   </div>
                 )}
 
-                {courtMode === 'doubles' && otherTeamPlayers.length > 0 && (
+                {!clubs && courtMode === 'doubles' && otherTeamPlayers.length > 0 && (
                   <div className="mt-2">
                     <div className="mb-1 text-[11px] font-semibold text-stone-500">
                       Switch sides on this court
@@ -623,11 +659,14 @@ export function CourtCard({
                   </div>
                 )}
 
-                {idleBenchPlayers.length === 0 && courtMode === 'singles' && (
-                  <p className="mt-2 text-xs text-stone-500">
-                    No waiting players available to swap right now.
-                  </p>
-                )}
+                {idleBenchPlayers.length === 0 &&
+                  (clubs || courtMode === 'singles') && (
+                    <p className="mt-2 text-xs text-stone-500">
+                      {swappingClub
+                        ? `No waiting players from ${swappingClub.name} available to swap right now.`
+                        : 'No waiting players available to swap right now.'}
+                    </p>
+                  )}
               </div>
             )}
 

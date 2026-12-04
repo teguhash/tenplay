@@ -169,6 +169,7 @@ export function App() {
     }
     const created = createSession(config, { autoAssign: true });
     track('session_started', {
+      session_type: created.sessionType,
       mode: config.mode,
       partner_mode: config.partnerMode,
       court_flow: config.courtFlow,
@@ -186,6 +187,7 @@ export function App() {
     if (!session) return;
     const finished = finishSession(session);
     track('session_finished', {
+      session_type: finished.sessionType,
       match_count: finished.matchHistory.length,
       player_count: finished.players.length,
       duration_min: Math.round((Date.now() - session.createdAt) / 60000),
@@ -226,14 +228,14 @@ export function App() {
     setScreen('setup');
   };
 
-  const handleAddPlayer = (name: string) => {
+  const handleAddPlayer = (name: string, clubId?: string) => {
     rememberNames([name]);
-    setSession((s) => (s ? addPlayer(s, name) : s));
+    setSession((s) => (s ? addPlayer(s, name, Date.now(), clubId) : s));
   };
 
-  const handleAddFixedPair = (a: string, b: string) => {
+  const handleAddFixedPair = (a: string, b: string, clubId?: string) => {
     rememberNames([a, b]);
-    setSession((s) => (s ? addFixedPair(s, a, b) : s));
+    setSession((s) => (s ? addFixedPair(s, a, b, Date.now(), clubId) : s));
   };
 
   const handleUpdateCurrentMatchResult = (

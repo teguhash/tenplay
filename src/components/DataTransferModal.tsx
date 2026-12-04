@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Session } from '../types';
+import { getSessionClubs } from '../engine/stats';
 import {
   buildSessionShareUrl,
   decodeSessionFromShareHash,
@@ -250,6 +251,17 @@ export function DataTransferModal({
                           : `Doubles (${activePayload.session.partnerMode === 'fixed' ? 'Fixed Pairs' : 'Random Partners'})`}
                     </div>
                     <div className="mt-1 text-xs text-stone-600">
+                      {(() => {
+                        const importedClubs = getSessionClubs(
+                          activePayload.session,
+                        );
+                        return importedClubs ? (
+                          <span className="font-bold text-emerald-900">
+                            Sparring ({importedClubs[0].name} vs{' '}
+                            {importedClubs[1].name}) ·{' '}
+                          </span>
+                        ) : null;
+                      })()}
                       {activePayload.session.name && (
                         <span>
                           {activePayload.session.mode === 'singles'

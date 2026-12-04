@@ -4,6 +4,7 @@ import {
   Download,
   Eye,
   History,
+  Swords,
   Trash2,
   Trophy,
 } from 'lucide-react';
@@ -11,7 +12,9 @@ import type { Session } from '../types';
 import {
   computePairRankings,
   computePlayerRankings,
+  formatSparringHeadline,
   hasScoredMatches,
+  isSparringSession,
 } from '../engine/stats';
 
 interface PastSessionsListProps {
@@ -58,6 +61,8 @@ export function PastSessionsList({
       {sessions.map((item) => {
         const isFixedDoubles =
           item.mode === 'doubles' && item.partnerMode === 'fixed';
+        const sparring = isSparringSession(item);
+        const sparringHeadline = sparring ? formatSparringHeadline(item) : null;
         const scored = hasScoredMatches(item);
         const standings = isFixedDoubles
           ? computePairRankings(item)
@@ -93,10 +98,23 @@ export function PastSessionsList({
                     {formatDateLabel(timestamp)}
                   </span>
                   <span>·</span>
+                  {sparring && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-950 px-2 py-0.5 text-[11px] font-bold text-lime-200">
+                      <Swords className="h-3 w-3" />
+                      Sparring
+                    </span>
+                  )}
                   <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
                     {modeLabel}
                   </span>
                 </div>
+
+                {sparringHeadline && (
+                  <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-xs font-extrabold text-emerald-950">
+                    <Swords className="h-3.5 w-3.5 text-emerald-700" />
+                    {sparringHeadline}
+                  </div>
+                )}
 
                 <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-stone-600">
                   <span className="font-bold text-stone-800">

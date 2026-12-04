@@ -7,6 +7,7 @@ import {
   PlusCircle,
 } from 'lucide-react';
 import type { Session } from '../types';
+import { getSessionClubs } from '../engine/stats';
 import { TenplayLogo } from './TenplayLogo';
 import { AddToHomeScreen } from './AddToHomeScreen';
 
@@ -29,11 +30,15 @@ export function HomePage({
   onOpenHowTo,
   onOpenTransfer,
 }: HomePageProps) {
-  const activeModeSummary = activeSession
+  const activeClubs = activeSession ? getSessionClubs(activeSession) : null;
+  const activeBaseMode = activeSession
     ? activeSession.mode === 'singles'
       ? 'Singles'
       : `Doubles · ${activeSession.partnerMode === 'fixed' ? 'Fixed Pairs' : 'Random Partners'}`
     : '';
+  const activeModeSummary = activeClubs
+    ? `Sparring · ${activeClubs[0].name} vs ${activeClubs[1].name} · ${activeBaseMode}`
+    : activeBaseMode;
 
   return (
     <div className="min-h-screen bg-stone-50 pb-16">

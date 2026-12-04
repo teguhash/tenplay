@@ -8,7 +8,12 @@ import type {
   UpcomingMatchPreview,
   UpcomingRoundPreview,
 } from '../types';
-import { computePlayerStats, getCourtMode } from './stats';
+import {
+  computePlayerStats,
+  getCourtMode,
+  getSessionClubs,
+  isSparringSession,
+} from './stats';
 
 export type Rng = () => number;
 
@@ -179,13 +184,15 @@ function getEligibleIdlePlayers(
   session: Session,
   stats: Record<string, PlayerStats>,
   extraExcludedIds: Set<string> = new Set(),
+  clubId?: string,
 ): string[] {
   return session.players
     .filter(
       (p) =>
         p.status === 'active' &&
         !stats[p.id]?.isOnCourt &&
-        !extraExcludedIds.has(p.id),
+        !extraExcludedIds.has(p.id) &&
+        (!clubId || p.clubId === clubId),
     )
     .map((p) => p.id);
 }
@@ -194,6 +201,7 @@ function getEligibleIdlePairs(
   session: Session,
   stats: Record<string, PlayerStats>,
   extraExcludedIds: Set<string> = new Set(),
+  clubId?: string,
 ): FixedPair[] {
   const playerMap = new Map(session.players.map((p) => [p.id, p]));
   return session.pairs.filter((pair) => {
@@ -204,6 +212,7 @@ function getEligibleIdlePairs(
     if (pl1.status !== 'active' || pl2.status !== 'active') return false;
     if (stats[p1]?.isOnCourt || stats[p2]?.isOnCourt) return false;
     if (extraExcludedIds.has(p1) || extraExcludedIds.has(p2)) return false;
+    if (clubId && (pl1.clubId !== clubId || pl2.clubId !== clubId)) return false;
     return true;
   });
 }
@@ -248,6 +257,263 @@ function pairPriority(
   };
 }
 
+function sortByFairness(
+  candidateIds: string[],
+  stats: Record<string, PlayerStats>,
+  rng: Rng,
+): Array<{ id: string; effectiveGames: number; lastPlayedSeq: number; tie: number }> {
+  return candidateIds
+    .map((id) => ({
+      id,
+      effectiveGames: stats[id]?.effectiveGames ?? 0,
+      lastPlayedSeq: stats[id]?.lastPlayedSeq ?? 0,
+      tie: rng(),
+    }))
+    .sort((a, b) => {
+      if (a.effectiveGames !== b.effectiveGames) {
+        return a.effectiveGames - b.effectiveGames;
+      }
+      if (a.lastPlayedSeq !== b.lastPlayedSeq) {
+        return a.lastPlayedSeq - b.lastPlayedSeq;
+      }
+      return a.tie - b.tie;
+    });
+}
+
+function proposeSparringMatchForCourt(
+  session: Session,
+  courtId: string,
+  mode: MatchMode,
+  stats: Record<string, PlayerStats>,
+  excluded: Set<string>,
+  rng: Rng,
+  excludeSignature?: string,
+): MatchProposal | null {
+  const clubs = getSessionClubs(session);
+  if (!clubs) return null;
+  const [clubA, clubB] = clubs;
+
+  if (mode === 'singles') {
+    const eligibleA = getEligibleIdlePlayers(session, stats, excluded, clubA.id);
+    const eligibleB = getEligibleIdlePlayers(session, stats, excluded, clubB.id);
+    if (eligibleA.length < 1 || eligibleB.length < 1) return null;
+
+    const sortedA = sortByFairness(eligibleA, stats, rng);
+    const sortedB = sortByFairness(eligibleB, stats, rng);
+    const minEffA = sortedA[0].effectiveGames;
+    const minEffB = sortedB[0].effectiveGames;
+
+    let poolA = sortedA.filter((p) => p.effectiveGames === minEffA);
+    let poolB = sortedB.filter((p) => p.effectiveGames === minEffB);
+
+    if (
+      excludeSignature &&
+      poolA.length === 1 &&
+      poolB.length === 1 &&
+      getMatchSignature([poolA[0].id], [poolB[0].id]) === excludeSignature
+    ) {
+      if (sortedA.length > 1) {
+        const nextEffA = sortedA[1].effectiveGames;
+        poolA = sortedA.filter((p) => p.effectiveGames <= nextEffA);
+      }
+      if (sortedB.length > 1) {
+        const nextEffB = sortedB[1].effectiveGames;
+        poolB = sortedB.filter((p) => p.effectiveGames <= nextEffB);
+      }
+    }
+
+    let bestScore = Infinity;
+    let bestA = poolA[0].id;
+    let bestB = poolB[0].id;
+
+    for (const a of poolA) {
+      for (const b of poolB) {
+        const effPenalty =
+          (a.effectiveGames - minEffA) * 500 + (b.effectiveGames - minEffB) * 500;
+        const restPenalty = (a.lastPlayedSeq + b.lastPlayedSeq) * 0.5;
+        const score =
+          scoreSinglesMatch(a.id, b.id, stats, rng, excludeSignature) +
+          effPenalty +
+          restPenalty;
+        if (score < bestScore) {
+          bestScore = score;
+          bestA = a.id;
+          bestB = b.id;
+        }
+      }
+    }
+
+    return {
+      courtId,
+      mode: 'singles',
+      teamA: [bestA],
+      teamB: [bestB],
+    };
+  }
+
+  // Doubles - Fixed pairs
+  if (session.partnerMode === 'fixed') {
+    const eligiblePairsA = getEligibleIdlePairs(session, stats, excluded, clubA.id);
+    const eligiblePairsB = getEligibleIdlePairs(session, stats, excluded, clubB.id);
+    if (eligiblePairsA.length < 1 || eligiblePairsB.length < 1) return null;
+
+    const sortPairs = (pairs: FixedPair[]) =>
+      pairs
+        .map((pair) => ({
+          pair,
+          ...pairPriority(pair, stats),
+          tie: rng(),
+        }))
+        .sort((a, b) => {
+          if (a.effectiveGames !== b.effectiveGames) {
+            return a.effectiveGames - b.effectiveGames;
+          }
+          if (a.lastPlayedSeq !== b.lastPlayedSeq) {
+            return a.lastPlayedSeq - b.lastPlayedSeq;
+          }
+          return a.tie - b.tie;
+        });
+
+    const sortedA = sortPairs(eligiblePairsA);
+    const sortedB = sortPairs(eligiblePairsB);
+    const minEffA = sortedA[0].effectiveGames;
+    const minEffB = sortedB[0].effectiveGames;
+
+    let poolA = sortedA.filter((p) => p.effectiveGames === minEffA);
+    let poolB = sortedB.filter((p) => p.effectiveGames === minEffB);
+
+    if (
+      excludeSignature &&
+      poolA.length === 1 &&
+      poolB.length === 1 &&
+      getMatchSignature(poolA[0].pair.playerIds, poolB[0].pair.playerIds) ===
+        excludeSignature
+    ) {
+      if (sortedA.length > 1) {
+        const nextEffA = sortedA[1].effectiveGames;
+        poolA = sortedA.filter((p) => p.effectiveGames <= nextEffA);
+      }
+      if (sortedB.length > 1) {
+        const nextEffB = sortedB[1].effectiveGames;
+        poolB = sortedB.filter((p) => p.effectiveGames <= nextEffB);
+      }
+    }
+
+    let bestScore = Infinity;
+    let bestPairA = poolA[0].pair;
+    let bestPairB = poolB[0].pair;
+
+    for (const a of poolA) {
+      for (const b of poolB) {
+        const effPenalty =
+          (a.effectiveGames - minEffA) * 500 + (b.effectiveGames - minEffB) * 500;
+        const restPenalty = (a.lastPlayedSeq + b.lastPlayedSeq) * 0.5;
+        const score =
+          scorePairMatchup(a.pair, b.pair, stats, rng, excludeSignature) +
+          effPenalty +
+          restPenalty;
+        if (score < bestScore) {
+          bestScore = score;
+          bestPairA = a.pair;
+          bestPairB = b.pair;
+        }
+      }
+    }
+
+    return {
+      courtId,
+      mode: 'doubles',
+      teamA: [...bestPairA.playerIds],
+      teamB: [...bestPairB.playerIds],
+    };
+  }
+
+  // Doubles - Randomized partners within each club
+  const eligibleA = getEligibleIdlePlayers(session, stats, excluded, clubA.id);
+  const eligibleB = getEligibleIdlePlayers(session, stats, excluded, clubB.id);
+  if (eligibleA.length < 2 || eligibleB.length < 2) return null;
+
+  const sortedA = sortByFairness(eligibleA, stats, rng);
+  const sortedB = sortByFairness(eligibleB, stats, rng);
+
+  const minSumEffA = sortedA[0].effectiveGames + sortedA[1].effectiveGames;
+  const minSumEffB = sortedB[0].effectiveGames + sortedB[1].effectiveGames;
+  const cutoffEffA = sortedA[1].effectiveGames;
+  const cutoffEffB = sortedB[1].effectiveGames;
+
+  let candA = sortedA.filter((p) => p.effectiveGames <= cutoffEffA).slice(0, 8);
+  let candB = sortedB.filter((p) => p.effectiveGames <= cutoffEffB).slice(0, 8);
+
+  if (
+    excludeSignature &&
+    candA.length === 2 &&
+    candB.length === 2 &&
+    getMatchSignature([candA[0].id, candA[1].id], [candB[0].id, candB[1].id]) ===
+      excludeSignature
+  ) {
+    if (sortedA.length > 2) {
+      const nextEffA = sortedA[2].effectiveGames;
+      candA = sortedA.filter((p) => p.effectiveGames <= nextEffA).slice(0, 8);
+    }
+    if (sortedB.length > 2) {
+      const nextEffB = sortedB[2].effectiveGames;
+      candB = sortedB.filter((p) => p.effectiveGames <= nextEffB).slice(0, 8);
+    }
+  }
+
+  const pairsA: Array<[(typeof candA)[number], (typeof candA)[number]]> = [];
+  for (let i = 0; i < candA.length; i++) {
+    for (let j = i + 1; j < candA.length; j++) {
+      pairsA.push([candA[i], candA[j]]);
+    }
+  }
+
+  const pairsB: Array<[(typeof candB)[number], (typeof candB)[number]]> = [];
+  for (let i = 0; i < candB.length; i++) {
+    for (let j = i + 1; j < candB.length; j++) {
+      pairsB.push([candB[i], candB[j]]);
+    }
+  }
+
+  let bestScore = Infinity;
+  let bestTeamA: [string, string] = [pairsA[0][0].id, pairsA[0][1].id];
+  let bestTeamB: [string, string] = [pairsB[0][0].id, pairsB[0][1].id];
+
+  for (const [a1, a2] of pairsA) {
+    for (const [b1, b2] of pairsB) {
+      const teamA: [string, string] = [a1.id, a2.id];
+      const teamB: [string, string] = [b1.id, b2.id];
+      const effPenalty =
+        (a1.effectiveGames + a2.effectiveGames - minSumEffA) * 1000 +
+        (b1.effectiveGames + b2.effectiveGames - minSumEffB) * 1000;
+      const restPenalty =
+        (a1.lastPlayedSeq + a2.lastPlayedSeq + b1.lastPlayedSeq + b2.lastPlayedSeq) *
+        1.5;
+      const excludePenalty =
+        excludeSignature && getMatchSignature(teamA, teamB) === excludeSignature
+          ? 10000
+          : 0;
+      const score =
+        scoreDoublesSplit(teamA, teamB, stats, rng) +
+        effPenalty +
+        restPenalty +
+        excludePenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        bestTeamA = teamA;
+        bestTeamB = teamB;
+      }
+    }
+  }
+
+  return {
+    courtId,
+    mode: 'doubles',
+    teamA: [...bestTeamA],
+    teamB: [...bestTeamB],
+  };
+}
+
 /**
  * Propose a single match for a specific court from currently idle active players.
  * If `rerollCurrent` is true, players currently on `courtId` are treated as available
@@ -285,6 +551,18 @@ export function proposeMatchForCourt(
   }
 
   const excluded = options?.excludedPlayerIds ?? new Set<string>();
+
+  if (isSparringSession(session)) {
+    return proposeSparringMatchForCourt(
+      session,
+      courtId,
+      mode,
+      stats,
+      excluded,
+      rng,
+      excludeSignature,
+    );
+  }
 
   if (mode === 'singles') {
     const eligible = getEligibleIdlePlayers(session, stats, excluded);
@@ -434,45 +712,91 @@ export function proposeMatchesForOpenCourts(
     courtIds.every((id) => getCourtMode(session, id) === 'doubles');
 
   if (allDoublesRandom && courtIds.length >= 2) {
-    const eligible = getEligibleIdlePlayers(session, stats);
-    const maxCourts = Math.min(courtIds.length, Math.floor(eligible.length / 4));
-    if (maxCourts === 0) return [];
+    const clubs = getSessionClubs(session);
+    if (clubs) {
+      const [clubA, clubB] = clubs;
+      const eligibleA = getEligibleIdlePlayers(session, stats, new Set(), clubA.id);
+      const eligibleB = getEligibleIdlePlayers(session, stats, new Set(), clubB.id);
+      const maxCourts = Math.min(
+        courtIds.length,
+        Math.floor(eligibleA.length / 2),
+        Math.floor(eligibleB.length / 2),
+      );
+      if (maxCourts >= 2) {
+        const selectedA = selectFairPlayers(eligibleA, maxCourts * 2, stats, rng);
+        const selectedB = selectFairPlayers(eligibleB, maxCourts * 2, stats, rng);
 
-    const selected = selectFairPlayers(eligible, maxCourts * 4, stats, rng);
+        const iterations = maxCourts === 2 ? 40 : 60;
+        let bestCost = Infinity;
+        let bestProposals: MatchProposal[] = [];
 
-    const iterations = maxCourts === 2 ? 40 : 60;
-    let bestCost = Infinity;
-    let bestProposals: MatchProposal[] = [];
+        for (let iter = 0; iter < iterations; iter++) {
+          const permA = iter === 0 ? selectedA : shuffleWithRng(selectedA, rng);
+          const permB = iter === 0 ? selectedB : shuffleWithRng(selectedB, rng);
+          let totalCost = 0;
+          const proposals: MatchProposal[] = [];
 
-    for (let iter = 0; iter < iterations; iter++) {
-      const perm = iter === 0 ? selected : shuffleWithRng(selected, rng);
-      let totalCost = 0;
-      const proposals: MatchProposal[] = [];
+          for (let i = 0; i < maxCourts; i++) {
+            const teamA = permA.slice(i * 2, i * 2 + 2) as [string, string];
+            const teamB = permB.slice(i * 2, i * 2 + 2) as [string, string];
+            totalCost += scoreDoublesSplit(teamA, teamB, stats, rng);
+            proposals.push({
+              courtId: courtIds[i],
+              mode: 'doubles',
+              teamA: [...teamA],
+              teamB: [...teamB],
+            });
+          }
 
-      for (let i = 0; i < maxCourts; i++) {
-        const four = perm.slice(i * 4, i * 4 + 4) as [
-          string,
-          string,
-          string,
-          string,
-        ];
-        const split = bestDoublesSplitForFour(four, stats, rng);
-        totalCost += split.score;
-        proposals.push({
-          courtId: courtIds[i],
-          mode: 'doubles',
-          teamA: [...split.teamA],
-          teamB: [...split.teamB],
-        });
+          if (totalCost < bestCost) {
+            bestCost = totalCost;
+            bestProposals = proposals;
+          }
+        }
+
+        return bestProposals;
+      }
+    } else {
+      const eligible = getEligibleIdlePlayers(session, stats);
+      const maxCourts = Math.min(courtIds.length, Math.floor(eligible.length / 4));
+      if (maxCourts === 0) return [];
+
+      const selected = selectFairPlayers(eligible, maxCourts * 4, stats, rng);
+
+      const iterations = maxCourts === 2 ? 40 : 60;
+      let bestCost = Infinity;
+      let bestProposals: MatchProposal[] = [];
+
+      for (let iter = 0; iter < iterations; iter++) {
+        const perm = iter === 0 ? selected : shuffleWithRng(selected, rng);
+        let totalCost = 0;
+        const proposals: MatchProposal[] = [];
+
+        for (let i = 0; i < maxCourts; i++) {
+          const four = perm.slice(i * 4, i * 4 + 4) as [
+            string,
+            string,
+            string,
+            string,
+          ];
+          const split = bestDoublesSplitForFour(four, stats, rng);
+          totalCost += split.score;
+          proposals.push({
+            courtId: courtIds[i],
+            mode: 'doubles',
+            teamA: [...split.teamA],
+            teamB: [...split.teamB],
+          });
+        }
+
+        if (totalCost < bestCost) {
+          bestCost = totalCost;
+          bestProposals = proposals;
+        }
       }
 
-      if (totalCost < bestCost) {
-        bestCost = totalCost;
-        bestProposals = proposals;
-      }
+      return bestProposals;
     }
-
-    return bestProposals;
   }
 
   const proposals: MatchProposal[] = [];
