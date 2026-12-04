@@ -8,6 +8,7 @@ import {
 import { formatSessionSummary } from './export';
 import {
   mergeArchivedSessions,
+  normalizeSession,
   removeArchivedSession,
   upsertArchivedSession,
 } from './storage';
@@ -196,5 +197,88 @@ describe('Tenplay past sessions archive & import/export', () => {
 
     const cleared = renameSession(session, '   ');
     expect(cleared.name).toBeUndefined();
+  });
+
+  it('carries sparring club data across JSON export, transfer links, summaries, and defaults legacy sessions to regular', () => {
+    let sparring = createSession(
+      {
+        name: 'Inter-Club Cup',
+        sessionType: 'sparring',
+        clubs: [
+          { id: 'club_a', name: 'Ace Club' },
+          { id: 'club_b', name: 'Baseline TC' },
+        ],
+        mode: 'doubles',
+        partnerMode: 'fixed',
+        courtFlow: 'independent',
+        courtNames: ['Court 1'],
+        playerNames: ['A1', 'A2', 'B1', 'B2'],
+        playerClubIds: ['club_a', 'club_a', 'club_b', 'club_b'],
+      },
+      { now: 1000, autoAssign: true, seed: 77 },
+    );
+    sparring = completeMatch(sparring, sparring.courts[0].id, {
+      score: { teamA: 6, teamB: 4 },
+      now: 2000,
+    });
+
+    // Summary includes club vs club headline
+    const summary = formatSessionSummary(sparring);
+    expect(summary).toContain('Ace Club 1 – 0 Baseline TC');
+    expect(summary).toContain('Sparring');
+
+    // JSON round-trip preserves clubs and player/pair clubIds
+    const exportedJson = serializeSessionExport(sparring, 3000);
+    const parsed = parseImportJson(exportedJson);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok && parsed.payload.kind === 'session') {
+      expect(parsed.payload.session.sessionType).toBe('sparring');
+      expect(parsed.payload.session.clubs).toEqual([
+        { id: 'club_a', name: 'Ace Club' },
+        { id: 'club_b', name: 'Baseline TC' },
+      ]);
+      expect(parsed.payload.session.players.map((p) => p.clubId)).toEqual([
+        'club_a',
+        'club_a',
+        'club_b',
+        'club_b',
+      ]);
+      expect(parsed.payload.session.pairs.map((p) => p.clubId)).toEqual([
+        'club_a',
+        'club_b',
+      ]);
+    }
+
+    // Transfer link round-trip preserves club data
+    const hash = encodeSessionToShareHash(sparring);
+    const decoded = decodeSessionFromShareHash(hash);
+    expect(decoded?.sessionType).toBe('sparring');
+    expect(decoded?.clubs?.[0].name).toBe('Ace Club');
+    expect(decoded?.clubs?.[1].name).toBe('Baseline TC');
+
+    // Older session without sessionType or clubs loads as Regular
+    const legacyRaw = {
+      version: 1,
+      id: 's_legacy',
+      createdAt: 1000,
+      status: 'finished',
+      mode: 'singles',
+      partnerMode: 'random',
+      courtFlow: 'independent',
+      autoAssignNext: true,
+      scheduleSeed: 123,
+      currentRound: 0,
+      players: [
+        { id: 'p1', name: 'Alice', status: 'active', joinedAt: 1000, schedulingOffset: 0 },
+        { id: 'p2', name: 'Bob', status: 'active', joinedAt: 1000, schedulingOffset: 0 },
+      ],
+      pairs: [],
+      courts: [{ id: 'c1', name: 'Court 1', currentMatch: null }],
+      matchHistory: [],
+    };
+    const normalizedLegacy = normalizeSession(legacyRaw);
+    expect(normalizedLegacy).not.toBeNull();
+    expect(normalizedLegacy?.sessionType).toBe('regular');
+    expect(normalizedLegacy?.clubs).toBeUndefined();
   });
 });

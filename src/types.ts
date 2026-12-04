@@ -1,3 +1,5 @@
+export type SessionType = 'regular' | 'sparring';
+
 export type MatchMode = 'singles' | 'doubles';
 
 export type PartnerMode = 'fixed' | 'random';
@@ -9,6 +11,11 @@ export type PlayerStatus = 'active' | 'paused';
 export type SessionStatus = 'active' | 'finished';
 
 export type MatchWinner = 'teamA' | 'teamB' | 'draw';
+
+export interface Club {
+  id: string;
+  name: string;
+}
 
 export type TennisPoint = '0' | '15' | '30' | '40' | 'AD';
 
@@ -34,11 +41,19 @@ export interface Player {
    * Effective games for scheduling = completedGames + schedulingOffset.
    */
   schedulingOffset: number;
+  /**
+   * Club membership for sparring sessions.
+   */
+  clubId?: string;
 }
 
 export interface FixedPair {
   id: string;
   playerIds: [string, string];
+  /**
+   * Club membership for sparring sessions (both players share this club).
+   */
+  clubId?: string;
 }
 
 export interface MatchScore {
@@ -114,6 +129,8 @@ export interface Session {
   version: number;
   id: string;
   name?: string;
+  sessionType: SessionType;
+  clubs?: Club[];
   createdAt: number;
   status: SessionStatus;
   finishedAt?: number;
@@ -156,6 +173,7 @@ export interface RankedStanding {
   id: string;
   label: string;
   playerIds: string[];
+  clubId?: string;
   gamesPlayed: number;
   wins: number;
   losses: number;
@@ -166,6 +184,21 @@ export interface RankedStanding {
   pointsAgainst: number;
   pointDiff: number;
   isPaused: boolean;
+}
+
+export interface ClubStanding {
+  clubId: string;
+  clubName: string;
+  clubIndex: 0 | 1;
+  matchesPlayed: number;
+  matchesWon: number;
+  matchesLost: number;
+  matchesDrawn: number;
+  scoredMatches: number;
+  gamesFor: number;
+  gamesAgainst: number;
+  gamesDiff: number;
+  winRate: number;
 }
 
 export interface UpcomingMatchPreview {
@@ -194,12 +227,18 @@ export interface UpcomingRoundPreview {
 
 export interface SetupConfig {
   name?: string;
+  sessionType?: SessionType;
+  clubs?: Club[];
   mode: MatchMode;
   partnerMode: PartnerMode;
   courtFlow: CourtFlowMode;
   autoAssignNext?: boolean;
   courtNames: string[];
   playerNames: string[];
+  /**
+   * Optional club assignment per player (parallel to playerNames) for sparring sessions.
+   */
+  playerClubIds?: string[];
   /**
    * Optional explicit pairs by index into playerNames for fixed doubles.
    */
