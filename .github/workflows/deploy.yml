@@ -30,6 +30,8 @@ jobs:
       - name: Run tests
         run: npm test
       - name: Build production bundle
+        env:
+          VITE_LIVE_SHARE_URL: ${{ vars.VITE_LIVE_SHARE_URL }}
         run: npm run build
       - name: Setup Pages
         uses: actions/configure-pages@v5

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MatchScore, MatchWinner, Session, SetupConfig } from './types';
 import {
   addCourt,
@@ -58,6 +58,21 @@ import {
   triggerJsonDownload,
   type TenplayExportPayload,
 } from './engine/transfer';
+import {
+  generateShareId,
+  generateWriteSecret,
+  getConfiguredRelayUrl,
+  loadCustomRelayUrl,
+  loadLiveShares,
+  parseSpectatorHash,
+  prepareSessionForShare,
+  publishLiveSession,
+  saveCustomRelayUrl,
+  saveLiveShares,
+  stopLiveSession,
+  type LiveShareRecord,
+  type SpectatorRoute,
+} from './engine/liveShare';
 import { HomePage } from './components/HomePage';
 import { PastSessionsPage } from './components/PastSessionsPage';
 import { HowToPage } from './components/HowToPage';
@@ -65,6 +80,11 @@ import { SetupScreen } from './components/SetupScreen';
 import { SessionView } from './components/SessionView';
 import { SessionResultsView } from './components/SessionResultsView';
 import { DataTransferModal } from './components/DataTransferModal';
+import {
+  ShareSessionModal,
+  type LiveShareSyncState,
+} from './components/ShareSessionModal';
+import { SpectatorView } from './components/SpectatorView';
 import { track, trackScreen } from './analytics';
 
 /** Wrap a handler so calling it also records a named analytics event. */
@@ -121,12 +141,31 @@ export function App() {
     tab: 'transfer',
     pendingImport: null,
   });
+  const [spectatorRoute, setSpectatorRoute] = useState<SpectatorRoute | null>(
+    () => parseSpectatorHash(window.location.hash),
+  );
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [liveShares, setLiveShares] = useState<Record<string, LiveShareRecord>>(
+    () => loadLiveShares(),
+  );
+  const [customRelayUrl, setCustomRelayUrl] = useState<string | null>(() =>
+    loadCustomRelayUrl(),
+  );
+  const [liveSyncStates, setLiveSyncStates] = useState<
+    Record<string, LiveShareSyncState>
+  >({});
+  const lastSyncedPayloadRef = useRef<Record<string, string>>({});
+  const syncTimersRef = useRef<Record<string, number>>({});
 
-  const currentScreen = viewingArchivedId
-    ? 'archived_results'
-    : screen === 'session' && session?.status === 'finished'
-      ? 'results'
-      : screen;
+  const effectiveRelayUrl = getConfiguredRelayUrl() ?? customRelayUrl;
+
+  const currentScreen = spectatorRoute
+    ? 'spectator'
+    : viewingArchivedId
+      ? 'archived_results'
+      : screen === 'session' && session?.status === 'finished'
+        ? 'results'
+        : screen;
 
   useEffect(() => {
     trackScreen(currentScreen);
@@ -147,6 +186,137 @@ export function App() {
   useEffect(() => {
     saveKnownPlayers(savedKnownPlayers);
   }, [savedKnownPlayers]);
+
+  useEffect(() => {
+    saveLiveShares(liveShares);
+  }, [liveShares]);
+
+  // Listen to hash changes so opening a #live=... or #view=... link enters spectator mode
+  useEffect(() => {
+    const syncHash = () => {
+      const parsed = parseSpectatorHash(window.location.hash);
+      setSpectatorRoute(parsed);
+      if (parsed) {
+        track('spectator_opened', { kind: parsed.kind });
+      }
+    };
+    if (spectatorRoute) {
+      track('spectator_opened', { kind: spectatorRoute.kind });
+    }
+    window.addEventListener('hashchange', syncHash);
+    return () => window.removeEventListener('hashchange', syncHash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const pushLiveUpdate = useCallback(
+    async (targetSession: Session, record: LiveShareRecord) => {
+      const serialized = JSON.stringify(prepareSessionForShare(targetSession));
+      setLiveSyncStates((prev) => ({
+        ...prev,
+        [targetSession.id]: {
+          status: 'syncing',
+          lastSyncedAt: prev[targetSession.id]?.lastSyncedAt ?? record.lastSyncedAt,
+          viewers: prev[targetSession.id]?.viewers ?? 0,
+          error: null,
+        },
+      }));
+
+      const res = await publishLiveSession({
+        relayUrl: record.relayUrl,
+        shareId: record.shareId,
+        writeSecret: record.writeSecret,
+        session: targetSession,
+      });
+
+      if (res.ok) {
+        lastSyncedPayloadRef.current[targetSession.id] = serialized;
+        setLiveShares((prev) => {
+          const cur = prev[targetSession.id];
+          if (!cur || cur.shareId !== record.shareId) return prev;
+          return {
+            ...prev,
+            [targetSession.id]: { ...cur, lastSyncedAt: res.updatedAt },
+          };
+        });
+        setLiveSyncStates((prev) => ({
+          ...prev,
+          [targetSession.id]: {
+            status: 'synced',
+            lastSyncedAt: res.updatedAt,
+            viewers: res.viewers,
+            error: null,
+          },
+        }));
+      } else {
+        setLiveSyncStates((prev) => ({
+          ...prev,
+          [targetSession.id]: {
+            status: 'error',
+            lastSyncedAt: prev[targetSession.id]?.lastSyncedAt ?? record.lastSyncedAt,
+            viewers: prev[targetSession.id]?.viewers ?? 0,
+            error: res.error,
+          },
+        }));
+      }
+    },
+    [],
+  );
+
+  // Debounced auto-sync for every session that currently has an active live share link
+  useEffect(() => {
+    if (spectatorRoute) return;
+    const entries = Object.entries(liveShares);
+    if (entries.length === 0) return;
+
+    const findSession = (id: string) =>
+      sessions.find((s) => s.id === id) ?? archive.find((s) => s.id === id);
+
+    for (const [sessionId, record] of entries) {
+      const target = findSession(sessionId);
+      if (!target) continue;
+      const serialized = JSON.stringify(prepareSessionForShare(target));
+      if (lastSyncedPayloadRef.current[sessionId] === serialized) continue;
+
+      const existingTimer = syncTimersRef.current[sessionId];
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+
+      syncTimersRef.current[sessionId] = window.setTimeout(() => {
+        delete syncTimersRef.current[sessionId];
+        void pushLiveUpdate(target, record);
+      }, 650);
+    }
+  }, [sessions, archive, liveShares, spectatorRoute, pushLiveUpdate]);
+
+  // Retry failed/pending live syncs when regaining connectivity
+  useEffect(() => {
+    if (spectatorRoute) return;
+    const handleOnline = () => {
+      for (const [sessionId, record] of Object.entries(liveShares)) {
+        const target =
+          sessions.find((s) => s.id === sessionId) ??
+          archive.find((s) => s.id === sessionId);
+        if (!target) continue;
+        const serialized = JSON.stringify(prepareSessionForShare(target));
+        if (lastSyncedPayloadRef.current[sessionId] !== serialized) {
+          void pushLiveUpdate(target, record);
+        }
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [sessions, archive, liveShares, spectatorRoute, pushLiveUpdate]);
+
+  // Clear pending sync timers on unmount
+  useEffect(() => {
+    const timers = syncTimersRef.current;
+    return () => {
+      for (const id of Object.values(timers)) {
+        window.clearTimeout(id);
+      }
+    };
+  }, []);
 
   // All known player names across saved history, archived sessions, and open sessions
   const knownPlayerNames = useMemo(
@@ -287,6 +457,121 @@ export function App() {
     openSession(id);
   };
 
+  const handleStartLiveShare = async (
+    targetSession: Session,
+    relayUrl: string,
+  ) => {
+    const shareId = generateShareId();
+    const writeSecret = generateWriteSecret();
+    const now = Date.now();
+    const record: LiveShareRecord = {
+      sessionId: targetSession.id,
+      shareId,
+      writeSecret,
+      relayUrl,
+      createdAt: now,
+      lastSyncedAt: now,
+    };
+
+    setLiveSyncStates((prev) => ({
+      ...prev,
+      [targetSession.id]: {
+        status: 'syncing',
+        lastSyncedAt: null,
+        viewers: 0,
+        error: null,
+      },
+    }));
+
+    const res = await publishLiveSession({
+      relayUrl,
+      shareId,
+      writeSecret,
+      session: targetSession,
+    });
+
+    if (res.ok) {
+      lastSyncedPayloadRef.current[targetSession.id] = JSON.stringify(
+        prepareSessionForShare(targetSession),
+      );
+      setLiveShares((prev) => ({
+        ...prev,
+        [targetSession.id]: { ...record, lastSyncedAt: res.updatedAt },
+      }));
+      setLiveSyncStates((prev) => ({
+        ...prev,
+        [targetSession.id]: {
+          status: 'synced',
+          lastSyncedAt: res.updatedAt,
+          viewers: res.viewers,
+          error: null,
+        },
+      }));
+      track('live_share_started', {
+        session_type: targetSession.sessionType,
+        mode: targetSession.mode,
+      });
+    } else {
+      setLiveSyncStates((prev) => ({
+        ...prev,
+        [targetSession.id]: {
+          status: 'error',
+          lastSyncedAt: null,
+          viewers: 0,
+          error: res.error,
+        },
+      }));
+    }
+  };
+
+  const handleSyncLiveShareNow = async (targetSession: Session) => {
+    const record = liveShares[targetSession.id];
+    if (!record) return;
+    await pushLiveUpdate(targetSession, record);
+  };
+
+  const handleStopLiveShare = async (sessionId: string) => {
+    const record = liveShares[sessionId];
+    const pendingTimer = syncTimersRef.current[sessionId];
+    if (pendingTimer !== undefined) {
+      window.clearTimeout(pendingTimer);
+      delete syncTimersRef.current[sessionId];
+    }
+    if (record) {
+      await stopLiveSession({
+        relayUrl: record.relayUrl,
+        shareId: record.shareId,
+        writeSecret: record.writeSecret,
+      });
+      track('live_share_stopped');
+    }
+    delete lastSyncedPayloadRef.current[sessionId];
+    setLiveShares((prev) => {
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    setLiveSyncStates((prev) => {
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+  };
+
+  const handleSaveCustomRelayUrl = (url: string | null) => {
+    saveCustomRelayUrl(url);
+    setCustomRelayUrl(url);
+  };
+
+  const handleExitSpectator = () => {
+    window.history.replaceState(
+      null,
+      '',
+      window.location.pathname + window.location.search,
+    );
+    setSpectatorRoute(null);
+  };
+
   const handleDiscardRunningSession = (id: string) => {
     const target = sessions.find((s) => s.id === id);
     if (!target) return;
@@ -294,6 +579,9 @@ export function App() {
       match_count: target.matchHistory.length,
       running_sessions: runningSessions.length - 1,
     });
+    if (liveShares[id]) {
+      void handleStopLiveShare(id);
+    }
     rememberNames(target.players.map((p) => p.name));
     setSessions((prev) => removeSession(prev, id));
     if (currentSessionId === id) setCurrentSessionId(null);
@@ -476,6 +764,30 @@ export function App() {
     ? archive.find((a) => a.id === viewingArchivedId) ?? null
     : null;
 
+  if (spectatorRoute) {
+    return (
+      <SpectatorView
+        route={spectatorRoute}
+        defaultRelayUrl={effectiveRelayUrl}
+        onExitSpectator={handleExitSpectator}
+      />
+    );
+  }
+
+  const activeShareTarget =
+    viewingArchivedSession ?? (screen === 'session' ? session : null);
+  const activeShareRecord = activeShareTarget
+    ? (liveShares[activeShareTarget.id] ?? null)
+    : null;
+  const activeShareSyncState: LiveShareSyncState = activeShareTarget
+    ? (liveSyncStates[activeShareTarget.id] ?? {
+        status: activeShareRecord ? 'synced' : 'idle',
+        lastSyncedAt: activeShareRecord?.lastSyncedAt ?? null,
+        viewers: 0,
+        error: null,
+      })
+    : { status: 'idle', lastSyncedAt: null, viewers: 0, error: null };
+
   let mainContent: React.ReactNode;
 
   if (viewingArchivedSession) {
@@ -494,6 +806,8 @@ export function App() {
         onNewSession={handleNewSession}
         onExportJson={() => handleExportSingleSession(viewingArchivedSession)}
         onOpenTransfer={openTransferModal}
+        onOpenShare={() => setShareModalOpen(true)}
+        isLiveSharing={Boolean(liveShares[viewingArchivedSession.id])}
         onUndoLastMatch={act('match_undone', () =>
           handleUndoArchivedLastMatch(viewingArchivedSession.id))}
         onUpdateMatchResult={act('match_result_edited', (matchId, result) =>
@@ -545,6 +859,8 @@ export function App() {
         onNewSession={handleNewSession}
         onExportJson={() => handleExportSingleSession(session)}
         onOpenTransfer={openTransferModal}
+        onOpenShare={() => setShareModalOpen(true)}
+        isLiveSharing={Boolean(liveShares[session.id])}
         onUndoLastMatch={act('match_undone', handleUndoCurrentLastMatch)}
         onUpdateMatchResult={act('match_result_edited', handleUpdateCurrentMatchResult)}
         onCompletePausedMatch={act('paused_match_completed', handleCompleteCurrentPausedMatch)}
@@ -611,6 +927,8 @@ export function App() {
         onRenameSession={act('session_renamed', (newName) =>
           upd((s) => renameSession(s, newName)))}
         onOpenTransfer={openTransferModal}
+        onOpenShare={() => setShareModalOpen(true)}
+        isLiveSharing={Boolean(liveShares[session.id])}
         onGoHome={handleLeaveSession}
       />
     );
@@ -636,9 +954,7 @@ export function App() {
         key={`${transferModal.open}-${transferModal.tab}-${transferModal.pendingImport ? 'imp' : 'none'}`}
         isOpen={transferModal.open}
         initialTab={transferModal.tab}
-        currentSession={
-          viewingArchivedSession ?? (screen === 'session' ? session : null)
-        }
+        currentSession={activeShareTarget}
         runningSessions={runningSessions}
         archive={archive}
         pendingImport={transferModal.pendingImport}
@@ -648,6 +964,19 @@ export function App() {
         onImportBackup={handleImportBackup}
         onViewArchivedSession={(s) => setViewingArchivedId(s.id)}
         onDeleteArchivedSession={handleDeleteArchivedSession}
+      />
+      <ShareSessionModal
+        isOpen={shareModalOpen}
+        session={activeShareTarget}
+        liveShare={activeShareRecord}
+        syncState={activeShareSyncState}
+        relayUrl={effectiveRelayUrl}
+        onClose={() => setShareModalOpen(false)}
+        onStartLiveShare={handleStartLiveShare}
+        onSyncLiveShareNow={handleSyncLiveShareNow}
+        onStopLiveShare={handleStopLiveShare}
+        onSaveCustomRelayUrl={handleSaveCustomRelayUrl}
+        onSnapshotCopied={() => track('snapshot_link_copied')}
       />
     </>
   );

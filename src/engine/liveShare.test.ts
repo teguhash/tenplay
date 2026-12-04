@@ -1,0 +1,329 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  completeMatch,
+  createSession,
+  pauseCourtMatch,
+  updateCourtLiveScore,
+} from './session';
+import { awardTennisPoint } from './scoring';
+import {
+  buildLiveShareUrl,
+  buildSnapshotShareUrl,
+  decodeSessionSnapshot,
+  encodeSessionSnapshot,
+  fetchLiveSession,
+  generateShareId,
+  generateWriteSecret,
+  isValidShareId,
+  loadLiveShares,
+  normalizeRelayUrl,
+  parseSpectatorHash,
+  prepareSessionForShare,
+  publishLiveSession,
+  saveLiveShares,
+  stopLiveSession,
+  toWebSocketUrl,
+} from './liveShare';
+
+function makeSampleSession() {
+  let s = createSession(
+    {
+      name: 'Friday Night Doubles',
+      sessionType: 'sparring',
+      clubs: [
+        { id: 'club_a', name: 'North Club' },
+        { id: 'club_b', name: 'South Club' },
+      ],
+      mode: 'doubles',
+      partnerMode: 'random',
+      courtFlow: 'independent',
+      courtNames: ['Court 1', 'Court 2'],
+      playerNames: ['Alice', 'Bob', 'Cara', 'Dan', 'Eve', 'Frank', 'Grace', 'Hank'],
+      playerClubIds: [
+        'club_a',
+        'club_a',
+        'club_a',
+        'club_a',
+        'club_b',
+        'club_b',
+        'club_b',
+        'club_b',
+      ],
+    },
+    { now: 10_000, autoAssign: true, seed: 42 },
+  );
+
+  // Score a few live points on Court 1 so liveScore.history is populated
+  const c1 = s.courts[0].id;
+  s = updateCourtLiveScore(s, c1, (cur) => awardTennisPoint(cur, 'teamA'));
+  s = updateCourtLiveScore(s, c1, (cur) => awardTennisPoint(cur, 'teamA'));
+  s = updateCourtLiveScore(s, c1, (cur) => awardTennisPoint(cur, 'teamB'));
+
+  // Complete a match on Court 2 so matchHistory is populated
+  const c2 = s.courts[1].id;
+  s = completeMatch(s, c2, {
+    score: { teamA: 6, teamB: 4 },
+    now: 25_000,
+  });
+
+  // Pause Court 1 to populate pausedMatches with live score history
+  s = pauseCourtMatch(s, c1, 30_000);
+  return s;
+}
+
+describe('liveShare URL and relay utilities', () => {
+  it('validates and normalizes relay URLs safely', () => {
+    expect(normalizeRelayUrl('https://tenplay-live.example.workers.dev/')).toBe(
+      'https://tenplay-live.example.workers.dev',
+    );
+    expect(normalizeRelayUrl('  http://localhost:8787/// ')).toBe(
+      'http://localhost:8787',
+    );
+    expect(normalizeRelayUrl('http://127.0.0.1:8787')).toBe(
+      'http://127.0.0.1:8787',
+    );
+    // Reject non-HTTPS remote URLs and unsafe protocols
+    expect(normalizeRelayUrl('http://evil.example.com')).toBeNull();
+    expect(normalizeRelayUrl('javascript:alert(1)')).toBeNull();
+    expect(normalizeRelayUrl('not a url')).toBeNull();
+    expect(normalizeRelayUrl('')).toBeNull();
+  });
+
+  it('converts HTTP/HTTPS relay URLs to WS/WSS spectator URLs', () => {
+    expect(
+      toWebSocketUrl('https://tenplay-live.example.workers.dev', 'abc12345'),
+    ).toBe('wss://tenplay-live.example.workers.dev/sessions/abc12345/ws');
+    expect(toWebSocketUrl('http://localhost:8787/', 'abc12345')).toBe(
+      'ws://localhost:8787/sessions/abc12345/ws',
+    );
+  });
+
+  it('generates valid share IDs and write secrets', () => {
+    const id = generateShareId();
+    const secret = generateWriteSecret();
+    expect(isValidShareId(id)).toBe(true);
+    expect(id).toHaveLength(8);
+    expect(secret).toMatch(/^[0-9a-f]{48}$/);
+  });
+
+  it('parses and builds #live and #view hashes without interfering with #import', () => {
+    const liveUrl = buildLiveShareUrl('k9m2p4q8', 'https://tenplay.app/#old');
+    expect(liveUrl).toBe('https://tenplay.app/#live=k9m2p4q8');
+    expect(parseSpectatorHash('#live=k9m2p4q8')).toEqual({
+      kind: 'live',
+      shareId: 'k9m2p4q8',
+    });
+
+    const withRelay = buildLiveShareUrl(
+      'k9m2p4q8',
+      'https://tenplay.app/',
+      'https://tenplay-live.me.workers.dev',
+    );
+    expect(withRelay).toContain('#live=k9m2p4q8&relay=');
+    expect(parseSpectatorHash(new URL(withRelay).hash)).toEqual({
+      kind: 'live',
+      shareId: 'k9m2p4q8',
+      relayOverride: 'https://tenplay-live.me.workers.dev',
+    });
+
+    // Rejects unsafe relay overrides and invalid share IDs
+    expect(parseSpectatorHash('#live=k9m2p4q8&relay=http://evil.com')).toEqual({
+      kind: 'live',
+      shareId: 'k9m2p4q8',
+    });
+    expect(parseSpectatorHash('#live=bad')).toBeNull();
+    expect(parseSpectatorHash('#live=../etc/passwd')).toBeNull();
+    expect(parseSpectatorHash('#import=abc')).toBeNull();
+    expect(parseSpectatorHash('#view=z1.abc')).toEqual({
+      kind: 'snapshot',
+      encoded: 'z1.abc',
+    });
+  });
+});
+
+describe('snapshot compression and payload preparation', () => {
+  it('strips liveScore.history while preserving current scores', () => {
+    let s = makeSampleSession();
+    const c2 = s.courts[1].id;
+    s = updateCourtLiveScore(s, c2, (cur) => awardTennisPoint(cur, 'teamA'));
+
+    const prepared = prepareSessionForShare(s);
+    expect(prepared.courts[1].currentMatch?.liveScore?.pointsA).toBe('15');
+    expect(prepared.courts[1].currentMatch?.liveScore?.history).toEqual([]);
+    expect(prepared.pausedMatches?.[0]?.liveScore.pointsA).toBe('30');
+    expect(prepared.pausedMatches?.[0]?.liveScore.pointsB).toBe('15');
+    expect(prepared.pausedMatches?.[0]?.liveScore.history).toEqual([]);
+  });
+
+  it('round-trips a compressed #view snapshot link with sparring clubs and history', async () => {
+    const s = makeSampleSession();
+    const encoded = await encodeSessionSnapshot(s, 99_000);
+    expect(encoded.startsWith('z1.') || encoded.startsWith('j1.')).toBe(true);
+
+    const url = await buildSnapshotShareUrl(s, 'https://tenplay.app/', 99_000);
+    const route = parseSpectatorHash(new URL(url).hash);
+    expect(route?.kind).toBe('snapshot');
+    if (!route || route.kind !== 'snapshot') return;
+
+    const decoded = await decodeSessionSnapshot(route.encoded);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.capturedAt).toBe(99_000);
+    expect(decoded?.session.id).toBe(s.id);
+    expect(decoded?.session.name).toBe('Friday Night Doubles');
+    expect(decoded?.session.sessionType).toBe('sparring');
+    expect(decoded?.session.clubs).toEqual(s.clubs);
+    expect(decoded?.session.matchHistory).toHaveLength(1);
+    expect(decoded?.session.pausedMatches).toHaveLength(1);
+  });
+
+  it('returns null for corrupted snapshot payloads', async () => {
+    expect(await decodeSessionSnapshot('')).toBeNull();
+    expect(await decodeSessionSnapshot('z1.!!!invalid!!!')).toBeNull();
+    expect(await decodeSessionSnapshot('j1.e30')).toBeNull(); // "{}" is not a valid session
+  });
+});
+
+describe('live share HTTP client and local storage', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('publishes, fetches, and stops a live session with bearer write secret', async () => {
+    const s = makeSampleSession();
+    let storedBody: string | null = null;
+    let storedAuth: string | null = null;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const headers = new Headers(init?.headers);
+
+      if (method === 'PUT' && url.endsWith('/sessions/k9m2p4q8')) {
+        storedAuth = headers.get('Authorization');
+        storedBody = String(init?.body ?? '');
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            shareId: 'k9m2p4q8',
+            updatedAt: 55_000,
+            revision: 1,
+            viewers: 3,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (method === 'GET' && url.endsWith('/sessions/k9m2p4q8')) {
+        if (!storedBody) {
+          return new Response(JSON.stringify({ error: 'Not found' }), {
+            status: 404,
+          });
+        }
+        const { session } = JSON.parse(storedBody) as { session: unknown };
+        return new Response(
+          JSON.stringify({
+            shareId: 'k9m2p4q8',
+            updatedAt: 55_000,
+            revision: 1,
+            viewers: 3,
+            session,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (method === 'DELETE' && url.endsWith('/sessions/k9m2p4q8')) {
+        if (headers.get('Authorization') !== storedAuth) {
+          return new Response(JSON.stringify({ error: 'Forbidden' }), {
+            status: 403,
+          });
+        }
+        storedBody = null;
+        return new Response(JSON.stringify({ ok: true, deleted: true }), {
+          status: 200,
+        });
+      }
+
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const secret = generateWriteSecret();
+    const pub = await publishLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      writeSecret: secret,
+      session: s,
+      fetchImpl: mockFetch,
+    });
+    expect(pub).toEqual({
+      ok: true,
+      shareId: 'k9m2p4q8',
+      updatedAt: 55_000,
+      revision: 1,
+      viewers: 3,
+    });
+    expect(storedAuth).toBe(`Bearer ${secret}`);
+
+    const fetched = await fetchLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      fetchImpl: mockFetch,
+    });
+    expect(fetched.ok).toBe(true);
+    if (fetched.ok) {
+      expect(fetched.data.session.id).toBe(s.id);
+      expect(fetched.data.viewers).toBe(3);
+    }
+
+    // Wrong secret fails to stop
+    const wrongStop = await stopLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      writeSecret: '0'.repeat(48),
+      fetchImpl: mockFetch,
+    });
+    expect(wrongStop).toBe(false);
+
+    // Correct secret stops and clears room
+    const stopped = await stopLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      writeSecret: secret,
+      fetchImpl: mockFetch,
+    });
+    expect(stopped).toBe(true);
+
+    const afterStop = await fetchLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      fetchImpl: mockFetch,
+    });
+    expect(afterStop.ok).toBe(false);
+    if (!afterStop.ok) {
+      expect(afterStop.notFound).toBe(true);
+    }
+  });
+
+  it('saves and loads valid live share records from localStorage', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v),
+        removeItem: (k: string) => store.delete(k),
+      },
+    });
+
+    const record = {
+      sessionId: 'sess_1',
+      shareId: 'k9m2p4q8',
+      writeSecret: 'a'.repeat(32),
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      createdAt: 1000,
+      lastSyncedAt: 2000,
+    };
+
+    saveLiveShares({ sess_1: record });
+    expect(loadLiveShares()).toEqual({ sess_1: record });
+  });
+});
