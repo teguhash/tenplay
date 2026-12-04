@@ -108,11 +108,12 @@ describe('Tenplay past sessions archive & import/export', () => {
       6000,
     );
 
-    const backupJson = serializeBackupExport(s1, [s2], 7000);
+    const backupJson = serializeBackupExport([s1], [s2], 7000);
     const parsedBackup = parseImportJson(backupJson);
     expect(parsedBackup.ok).toBe(true);
     if (parsedBackup.ok && parsedBackup.payload.kind === 'backup') {
       expect(parsedBackup.payload.currentSession?.id).toBe(s1.id);
+      expect(parsedBackup.payload.runningSessions.map((s) => s.id)).toEqual([s1.id]);
       expect(parsedBackup.payload.archive).toHaveLength(1);
       expect(parsedBackup.payload.archive[0].id).toBe(s2.id);
     }
