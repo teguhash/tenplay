@@ -18,7 +18,10 @@ export type TenplayExportPayload =
       version: typeof EXPORT_FORMAT_VERSION;
       exportedAt: number;
       kind: 'backup';
+      /** Kept for older app versions that only know one running session. */
       currentSession: Session | null;
+      /** Every running session at export time (newer exports only). */
+      runningSessions: Session[];
       archive: Session[];
     };
 
@@ -41,7 +44,7 @@ export function serializeSessionExport(
 }
 
 export function serializeBackupExport(
-  currentSession: Session | null,
+  runningSessions: Session[],
   archive: Session[],
   now: number = Date.now(),
 ): string {
@@ -50,7 +53,8 @@ export function serializeBackupExport(
     version: EXPORT_FORMAT_VERSION,
     exportedAt: now,
     kind: 'backup',
-    currentSession,
+    currentSession: runningSessions[0] ?? null,
+    runningSessions,
     archive,
   };
   return JSON.stringify(payload, null, 2);
@@ -105,8 +109,15 @@ export function parseImportJson(rawText: string): ParseImportResult {
       const archive = rawArchive
         .map((item) => normalizeSession(item))
         .filter((item): item is Session => item !== null);
+      const runningSessions = Array.isArray(record.runningSessions)
+        ? record.runningSessions
+            .map((item) => normalizeSession(item))
+            .filter((item): item is Session => item !== null)
+        : currentSession
+          ? [currentSession]
+          : [];
 
-      if (!currentSession && archive.length === 0) {
+      if (runningSessions.length === 0 && archive.length === 0) {
         return { ok: false, error: 'Backup file contains no valid sessions.' };
       }
 
@@ -120,7 +131,8 @@ export function parseImportJson(rawText: string): ParseImportResult {
               ? record.exportedAt
               : Date.now(),
           kind: 'backup',
-          currentSession,
+          currentSession: runningSessions[0] ?? null,
+          runningSessions,
           archive,
         },
       };

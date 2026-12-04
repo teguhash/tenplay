@@ -4,6 +4,7 @@ import {
   FileJson,
   Flag,
   History,
+  Home,
   Layers,
   LayoutGrid,
   PauseCircle,
@@ -32,6 +33,7 @@ import {
   computePlayerStats,
   getCourtMode,
   getSessionClubs,
+  getSessionLabel,
   playersRequiredForMode,
 } from '../engine/stats';
 import { isRoundInProgress } from '../engine/session';
@@ -40,7 +42,6 @@ import { CourtCard } from './CourtCard';
 import { UpcomingPreview } from './UpcomingPreview';
 import { PlayersPanel } from './PlayersPanel';
 import { HistoryPanel } from './HistoryPanel';
-import { TenplayLogo } from './TenplayLogo';
 import { PlayerSuggestInput } from './PlayerSuggestInput';
 
 type ActiveTab = 'courts' | 'players' | 'history';
@@ -91,6 +92,8 @@ interface SessionViewProps {
   onFinishSession: () => void;
   onRenameSession: (newName: string) => void;
   onOpenTransfer: (tab?: 'transfer' | 'past') => void;
+  /** Leave to Home without ending the session. */
+  onGoHome: () => void;
 }
 
 export function SessionView({
@@ -125,6 +128,7 @@ export function SessionView({
   onFinishSession,
   onRenameSession,
   onOpenTransfer,
+  onGoHome,
 }: SessionViewProps) {
   const [activeTab, setActiveTab] = useState<ActiveTab>('courts');
   const [showFinishModal, setShowFinishModal] = useState(false);
@@ -304,7 +308,15 @@ export function SessionView({
         <div className="mx-auto max-w-5xl px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <TenplayLogo className="h-9 w-9 shrink-0 rounded-xl ring-1 ring-emerald-700/70" />
+              <button
+                type="button"
+                onClick={onGoHome}
+                title="Home (session keeps running)"
+                aria-label="Go to Home. This session keeps running."
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-900 text-lime-300 ring-1 ring-emerald-700/70 transition hover:bg-emerald-800 active:scale-95"
+              >
+                <Home className="h-4.5 w-4.5" />
+              </button>
               <div className="min-w-0">
                 {isRenamingSession ? (
                   <form
@@ -340,7 +352,7 @@ export function SessionView({
                     className="group flex max-w-full items-center gap-1.5 text-left"
                   >
                     <h1 className="truncate text-base font-bold leading-tight">
-                      {session.name || 'Tenplay'}
+                      {getSessionLabel(session)}
                     </h1>
                     <Pencil className="h-3 w-3 shrink-0 text-emerald-300/70 opacity-70 transition group-hover:opacity-100" />
                   </button>

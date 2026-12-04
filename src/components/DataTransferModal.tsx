@@ -27,16 +27,19 @@ import { PastSessionsList } from './PastSessionsList';
 interface DataTransferModalProps {
   isOpen: boolean;
   initialTab?: 'transfer' | 'past';
+  /** Session on screen (for single-session export), if any. */
   currentSession: Session | null;
+  /** Every running session, included in full backups. */
+  runningSessions: Session[];
   archive: Session[];
   pendingImport?: TenplayExportPayload | null;
   onClose: () => void;
-  onImportSessionAsCurrent: (session: Session) => void;
+  onImportSessionAsRunning: (session: Session) => void;
   onImportSessionToArchive: (session: Session) => void;
   onImportBackup: (
-    backupCurrent: Session | null,
+    backupRunning: Session[],
     backupArchive: Session[],
-    replaceCurrent: boolean,
+    loadRunning: boolean,
   ) => void;
   onViewArchivedSession: (session: Session) => void;
   onDeleteArchivedSession: (sessionId: string) => void;
@@ -46,10 +49,11 @@ export function DataTransferModal({
   isOpen,
   initialTab = 'transfer',
   currentSession,
+  runningSessions,
   archive,
   pendingImport = null,
   onClose,
-  onImportSessionAsCurrent,
+  onImportSessionAsRunning,
   onImportSessionToArchive,
   onImportBackup,
   onViewArchivedSession,
@@ -85,7 +89,7 @@ export function DataTransferModal({
   };
 
   const handleDownloadBackup = () => {
-    const json = serializeBackupExport(currentSession, archive);
+    const json = serializeBackupExport(runningSessions, archive);
     triggerJsonDownload(formatExportFilename('tenplay-backup'), json);
     setStatusMsg('Downloaded full backup JSON.');
     setErrorMsg(null);
@@ -286,11 +290,13 @@ export function DataTransferModal({
                     </p>
                   </div>
 
-                  {currentSession && currentSession.matchHistory.length > 0 && (
+                  {runningSessions.length > 0 && (
                     <p className="text-xs text-stone-500">
-                      Note: Opening this as your current session will
-                      automatically save your existing session to Past Sessions
-                      first.
+                      This is added next to your{' '}
+                      {runningSessions.length === 1
+                        ? 'running session'
+                        : `${runningSessions.length} running sessions`}
+                      . Nothing you are playing now is replaced.
                     </p>
                   )}
 
@@ -298,13 +304,15 @@ export function DataTransferModal({
                     <button
                       type="button"
                       onClick={() => {
-                        onImportSessionAsCurrent(activePayload.session);
+                        onImportSessionAsRunning(activePayload.session);
                         setStagedPayload(null);
                         onClose();
                       }}
                       className="w-full rounded-xl bg-emerald-900 px-4 py-3 text-sm font-bold text-lime-200 transition hover:bg-emerald-800"
                     >
-                      Open as Current Session
+                      {activePayload.session.status === 'finished'
+                        ? 'Open Session'
+                        : 'Add to Running Sessions'}
                     </button>
                     <button
                       type="button"
@@ -339,8 +347,8 @@ export function DataTransferModal({
                     <div className="mt-1.5 text-sm font-bold text-emerald-950">
                       {activePayload.archive.length} past session
                       {activePayload.archive.length === 1 ? '' : 's'}
-                      {activePayload.currentSession
-                        ? ' + 1 saved active session'
+                      {activePayload.runningSessions.length > 0
+                        ? ` + ${activePayload.runningSessions.length} running session${activePayload.runningSessions.length === 1 ? '' : 's'}`
                         : ''}
                     </div>
                     <p className="mt-1 text-xs text-stone-600">
@@ -350,12 +358,12 @@ export function DataTransferModal({
                   </div>
 
                   <div className="space-y-2">
-                    {activePayload.currentSession && (
+                    {activePayload.runningSessions.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
                           onImportBackup(
-                            activePayload.currentSession,
+                            activePayload.runningSessions,
                             activePayload.archive,
                             true,
                           );
@@ -364,14 +372,14 @@ export function DataTransferModal({
                         }}
                         className="w-full rounded-xl bg-emerald-900 px-4 py-3 text-sm font-bold text-lime-200 transition hover:bg-emerald-800"
                       >
-                        Merge History &amp; Load Active Session
+                        Merge History &amp; Add Running Sessions
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => {
                         onImportBackup(
-                          activePayload.currentSession,
+                          activePayload.runningSessions,
                           activePayload.archive,
                           false,
                         );
@@ -380,7 +388,7 @@ export function DataTransferModal({
                         setTab('past');
                       }}
                       className={`w-full rounded-xl px-4 py-2.5 text-sm font-bold transition ${
-                        activePayload.currentSession
+                        activePayload.runningSessions.length > 0
                           ? 'border border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
                           : 'bg-emerald-900 text-lime-200 hover:bg-emerald-800'
                       }`}
@@ -438,12 +446,13 @@ export function DataTransferModal({
 
                 <button
                   type="button"
-                  disabled={!currentSession && archive.length === 0}
+                  disabled={runningSessions.length === 0 && archive.length === 0}
                   onClick={handleDownloadBackup}
                   className="flex w-full items-center justify-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-4 py-2.5 text-xs font-bold text-stone-700 transition hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Download className="h-4 w-4 text-emerald-800" />
-                  Download Full Backup (Current + {archive.length} Past)
+                  Download Full Backup ({runningSessions.length} Running +{' '}
+                  {archive.length} Past)
                 </button>
               </div>
 

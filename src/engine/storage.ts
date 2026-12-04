@@ -1,7 +1,9 @@
 import type { Club, FixedPair, Player, Session, SessionType } from '../types';
 import { SESSION_SCHEMA_VERSION } from './session';
 
-const STORAGE_KEY = 'tenplay.session.v1';
+const LEGACY_SESSION_KEY = 'tenplay.session.v1';
+const SESSIONS_KEY = 'tenplay.sessions.v2';
+const LAST_SESSION_KEY = 'tenplay.lastSessionId';
 const ARCHIVE_KEY = 'tenplay.archive.v1';
 const PLAYERS_KEY = 'tenplay.players.v1';
 const MAX_ARCHIVED_SESSIONS = 50;
@@ -123,27 +125,133 @@ export function normalizeSession(raw: unknown): Session | null {
   };
 }
 
-export function loadSession(): Session | null {
+function readJson(key: string): unknown {
+  const raw = window.localStorage.getItem(key);
+  if (!raw) return null;
+  return JSON.parse(raw);
+}
+
+/**
+ * Loads every session that is still open (running, or finished but not yet
+ * left). On first load after upgrading, the single legacy session stored
+ * under `tenplay.session.v1` is moved into the multi-session store.
+ */
+export function loadSessions(): Session[] {
+  let sessions: Session[] = [];
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    return normalizeSession(parsed);
+    const parsed = readJson(SESSIONS_KEY);
+    if (Array.isArray(parsed)) {
+      sessions = parsed
+        .map((item) => normalizeSession(item))
+        .filter((item): item is Session => item !== null);
+    }
+  } catch {
+    sessions = [];
+  }
+
+  try {
+    const legacyRaw = window.localStorage.getItem(LEGACY_SESSION_KEY);
+    if (legacyRaw !== null) {
+      let legacy: Session | null = null;
+      try {
+        legacy = normalizeSession(JSON.parse(legacyRaw));
+      } catch {
+        legacy = null;
+      }
+      if (legacy && !sessions.some((s) => s.id === legacy.id)) {
+        sessions = [...sessions, legacy];
+        if (loadLastSessionId() === null) {
+          saveLastSessionId(legacy.id);
+        }
+      }
+      // Only drop the legacy key once the migrated data is safely written.
+      if (saveSessions(sessions)) {
+        window.localStorage.removeItem(LEGACY_SESSION_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage access errors; the legacy key is kept for a later retry
+  }
+
+  return dedupeSessionsById(sessions);
+}
+
+/** Persists open sessions. Returns false when the write failed (e.g. quota). */
+export function saveSessions(sessions: Session[]): boolean {
+  try {
+    window.localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadLastSessionId(): string | null {
+  try {
+    const id = window.localStorage.getItem(LAST_SESSION_KEY);
+    return id && id.trim() ? id : null;
   } catch {
     return null;
   }
 }
 
-export function saveSession(session: Session | null): void {
+export function saveLastSessionId(id: string | null): void {
   try {
-    if (session === null) {
-      window.localStorage.removeItem(STORAGE_KEY);
+    if (id === null) {
+      window.localStorage.removeItem(LAST_SESSION_KEY);
     } else {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+      window.localStorage.setItem(LAST_SESSION_KEY, id);
     }
   } catch {
     // Ignore storage quota or private-browsing write errors
   }
+}
+
+function dedupeSessionsById(sessions: Session[]): Session[] {
+  const seen = new Set<string>();
+  return sessions.filter((s) => {
+    if (seen.has(s.id)) return false;
+    seen.add(s.id);
+    return true;
+  });
+}
+
+/** Adds a session to the open list, replacing any existing one with the same id. */
+export function upsertSession(sessions: Session[], session: Session): Session[] {
+  const idx = sessions.findIndex((s) => s.id === session.id);
+  if (idx === -1) return [...sessions, session];
+  const next = [...sessions];
+  next[idx] = session;
+  return next;
+}
+
+export function removeSession(sessions: Session[], sessionId: string): Session[] {
+  return sessions.filter((s) => s.id !== sessionId);
+}
+
+/** Sessions still being played, most recently started first. */
+export function getRunningSessions(sessions: Session[]): Session[] {
+  return sessions
+    .filter((s) => s.status === 'active')
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/**
+ * Decides which session (if any) to open when the app starts:
+ * Home when several sessions are running, otherwise straight into the
+ * last opened session (or the only running one).
+ */
+export function pickInitialSessionId(
+  sessions: Session[],
+  lastSessionId: string | null,
+): string | null {
+  const running = getRunningSessions(sessions);
+  if (running.length > 1) return null;
+  const last = lastSessionId
+    ? sessions.find((s) => s.id === lastSessionId)
+    : undefined;
+  if (last) return last.id;
+  return running[0]?.id ?? null;
 }
 
 function sessionTimestamp(session: Session): number {
@@ -291,16 +399,16 @@ export function rememberPlayerNames(
 
 /**
  * Combines saved known players with players found in archived sessions and
- * any optional current session (deduplicated case-insensitively).
+ * any open sessions (deduplicated case-insensitively).
  */
 export function collectKnownPlayerNames(
   savedKnown: string[],
   archive: Session[],
-  currentSession?: Session | null,
+  openSessions: Session[] = [],
 ): string[] {
   const fromSessions: string[] = [];
-  if (currentSession) {
-    for (const p of currentSession.players) fromSessions.push(p.name);
+  for (const s of openSessions) {
+    for (const p of s.players) fromSessions.push(p.name);
   }
   for (const s of archive) {
     for (const p of s.players) fromSessions.push(p.name);

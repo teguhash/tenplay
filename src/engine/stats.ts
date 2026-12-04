@@ -15,6 +15,22 @@ export function isSparringSession(session: Session): boolean {
   );
 }
 
+/** Short start time label, e.g. "Fri 4 Dec, 18:30". */
+export function formatSessionStart(timestamp: number): string {
+  return new Date(timestamp).toLocaleString(undefined, {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+/** Session name, or its start date and time when it has no name. */
+export function getSessionLabel(session: Session): string {
+  return session.name || formatSessionStart(session.createdAt);
+}
+
 export function getSessionClubs(session: Session): [Club, Club] | null {
   if (!isSparringSession(session) || !session.clubs) return null;
   return [session.clubs[0], session.clubs[1]];
