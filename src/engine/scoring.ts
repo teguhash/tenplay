@@ -4,6 +4,19 @@ export const TENNIS_POINTS: TennisPoint[] = ['0', '15', '30', '40', 'AD'];
 
 const MAX_SCORE_HISTORY = 40;
 
+const TENNIS_POINT_SET = new Set<string>(TENNIS_POINTS);
+
+function sanitizeTennisPoint(raw: unknown): TennisPoint {
+  return typeof raw === 'string' && TENNIS_POINT_SET.has(raw)
+    ? (raw as TennisPoint)
+    : '0';
+}
+
+function sanitizeGames(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.floor(raw));
+}
+
 export function createInitialLiveScore(noAd = false): LiveMatchScore {
   return {
     gamesA: 0,
@@ -12,6 +25,45 @@ export function createInitialLiveScore(noAd = false): LiveMatchScore {
     pointsB: '0',
     noAd,
     history: [],
+  };
+}
+
+/**
+ * Normalizes a potentially partial or missing live score object (for example
+ * from a newly started match or a serialized live-share payload) into a valid
+ * LiveMatchScore so spectators always have concrete games and points to render.
+ */
+export function normalizeLiveScore(
+  raw?: Partial<LiveMatchScore> | null,
+): LiveMatchScore {
+  if (!raw || typeof raw !== 'object') {
+    return createInitialLiveScore();
+  }
+  const noAd = Boolean(raw.noAd);
+  let pointsA = sanitizeTennisPoint(raw.pointsA);
+  let pointsB = sanitizeTennisPoint(raw.pointsB);
+  if (noAd) {
+    if (pointsA === 'AD') pointsA = '40';
+    if (pointsB === 'AD') pointsB = '40';
+  }
+  const history = Array.isArray(raw.history)
+    ? raw.history
+        .filter((snap): snap is LiveScoreSnapshot => Boolean(snap) && typeof snap === 'object')
+        .map((snap) => ({
+          gamesA: sanitizeGames(snap.gamesA),
+          gamesB: sanitizeGames(snap.gamesB),
+          pointsA: sanitizeTennisPoint(snap.pointsA),
+          pointsB: sanitizeTennisPoint(snap.pointsB),
+        }))
+    : [];
+
+  return {
+    gamesA: sanitizeGames(raw.gamesA),
+    gamesB: sanitizeGames(raw.gamesB),
+    pointsA,
+    pointsB,
+    noAd,
+    history,
   };
 }
 
@@ -220,11 +272,39 @@ export function hasNonZeroLivePoints(score?: LiveMatchScore): boolean {
   return score.pointsA !== '0' || score.pointsB !== '0';
 }
 
-export function formatLivePointLabel(score: LiveMatchScore): string {
+export interface LiveScoreTeamLabels {
+  teamA?: string;
+  teamB?: string;
+}
+
+export function getLivePointStatusLabel(
+  score: LiveMatchScore,
+  teamLabels?: LiveScoreTeamLabels,
+): string | null {
+  if (score.pointsA === '40' && score.pointsB === '40') {
+    return score.noAd ? 'Deciding Point' : 'Deuce';
+  }
+  if (score.pointsA === 'AD') {
+    return `Adv ${teamLabels?.teamA?.trim() || 'Team A'}`;
+  }
+  if (score.pointsB === 'AD') {
+    return `Adv ${teamLabels?.teamB?.trim() || 'Team B'}`;
+  }
+  return null;
+}
+
+export function formatLivePointLabel(
+  score: LiveMatchScore,
+  teamLabels?: LiveScoreTeamLabels,
+): string {
   if (score.pointsA === '40' && score.pointsB === '40') {
     return score.noAd ? 'Deciding Pt (40–40)' : 'Deuce (40–40)';
   }
-  if (score.pointsA === 'AD') return 'Adv Team A';
-  if (score.pointsB === 'AD') return 'Adv Team B';
+  if (score.pointsA === 'AD') {
+    return `Adv ${teamLabels?.teamA?.trim() || 'Team A'}`;
+  }
+  if (score.pointsB === 'AD') {
+    return `Adv ${teamLabels?.teamB?.trim() || 'Team B'}`;
+  }
   return `${score.pointsA} – ${score.pointsB}`;
 }

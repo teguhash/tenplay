@@ -1,9 +1,12 @@
 import type { Session, SharedUpcoming } from '../types';
 import { normalizeSession } from './storage';
 import { previewUpcomingMatches, previewUpcomingRounds } from './scheduler';
+import { normalizeLiveScore } from './scoring';
 
 export const LIVE_HASH_PREFIX = '#live=';
 export const VIEW_HASH_PREFIX = '#view=';
+export const LIVE_SYNC_DEBOUNCE_MS = 300;
+const MAX_KEEPALIVE_BODY_BYTES = 60_000;
 
 const LIVE_SHARES_KEY = 'tenplay.liveShares.v1';
 const CUSTOM_RELAY_URL_KEY = 'tenplay.liveRelayUrl.v1';
@@ -155,7 +158,7 @@ export function prepareSessionForShare(session: Session): Session {
         currentMatch: {
           ...court.currentMatch,
           liveScore: {
-            ...court.currentMatch.liveScore,
+            ...normalizeLiveScore(court.currentMatch.liveScore),
             history: [],
           },
         },
@@ -164,7 +167,7 @@ export function prepareSessionForShare(session: Session): Session {
     pausedMatches: (session.pausedMatches ?? []).map((pm) => ({
       ...pm,
       liveScore: {
-        ...pm.liveScore,
+        ...normalizeLiveScore(pm.liveScore),
         history: [],
       },
     })),
@@ -376,10 +379,17 @@ export async function publishLiveSession(params: {
   shareId: string;
   writeSecret: string;
   session: Session;
+  keepalive?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<PublishLiveResult> {
   const fetchFn = params.fetchImpl ?? fetch;
   const endpoint = `${params.relayUrl.replace(/\/+$/, '')}/sessions/${encodeURIComponent(params.shareId)}`;
+  const body = JSON.stringify({
+    session: prepareSessionForShare(params.session),
+  });
+  const canKeepalive =
+    Boolean(params.keepalive) &&
+    new TextEncoder().encode(body).byteLength <= MAX_KEEPALIVE_BODY_BYTES;
 
   try {
     const response = await fetchFn(endpoint, {
@@ -388,9 +398,8 @@ export async function publishLiveSession(params: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${params.writeSecret}`,
       },
-      body: JSON.stringify({
-        session: prepareSessionForShare(params.session),
-      }),
+      body,
+      ...(canKeepalive ? { keepalive: true } : {}),
     });
 
     if (!response.ok) {
@@ -532,6 +541,13 @@ export function subscribeToLiveSession(
   let pingTimer: number | null = null;
   let pollTimer: number | null = null;
   let consecutiveWsFailures = 0;
+  let latestRevision = -1;
+
+  const emitSnapshot = (data: LiveSnapshotData) => {
+    if (data.revision < latestRevision) return;
+    latestRevision = data.revision;
+    options.onSnapshot(data);
+  };
 
   const clearTimers = () => {
     if (reconnectTimer !== null) {
@@ -569,7 +585,7 @@ export function subscribeToLiveSession(
     });
     if (closed || ended) return;
     if (res.ok) {
-      options.onSnapshot(res.data);
+      emitSnapshot(res.data);
     } else if (res.notFound) {
       ended = true;
       stopAll();
@@ -658,7 +674,7 @@ export function subscribeToLiveSession(
           if (msg.type === 'snapshot') {
             const session = normalizeSession(msg.session);
             if (!session) return;
-            options.onSnapshot({
+            emitSnapshot({
               shareId: msg.shareId ?? options.shareId,
               session,
               updatedAt: typeof msg.updatedAt === 'number' ? msg.updatedAt : Date.now(),

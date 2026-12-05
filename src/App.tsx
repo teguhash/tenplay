@@ -62,6 +62,7 @@ import {
   generateShareId,
   generateWriteSecret,
   getConfiguredRelayUrl,
+  LIVE_SYNC_DEBOUNCE_MS,
   loadCustomRelayUrl,
   loadLiveShares,
   parseSpectatorHash,
@@ -156,6 +157,10 @@ export function App() {
   >({});
   const lastSyncedPayloadRef = useRef<Record<string, string>>({});
   const syncTimersRef = useRef<Record<string, number>>({});
+  const inFlightSyncRef = useRef<Record<string, boolean>>({});
+  const pendingSyncRef = useRef<
+    Record<string, { session: Session; record: LiveShareRecord; serialized: string }>
+  >({});
 
   const effectiveRelayUrl = getConfiguredRelayUrl() ?? customRelayUrl;
 
@@ -209,54 +214,83 @@ export function App() {
   }, []);
 
   const pushLiveUpdate = useCallback(
-    async (targetSession: Session, record: LiveShareRecord) => {
+    async (
+      targetSession: Session,
+      record: LiveShareRecord,
+      options?: { keepalive?: boolean },
+    ) => {
+      const sessionId = targetSession.id;
       const serialized = JSON.stringify(prepareSessionForShare(targetSession));
+
+      if (inFlightSyncRef.current[sessionId]) {
+        pendingSyncRef.current[sessionId] = {
+          session: targetSession,
+          record,
+          serialized,
+        };
+        return;
+      }
+
+      inFlightSyncRef.current[sessionId] = true;
+      delete pendingSyncRef.current[sessionId];
+
       setLiveSyncStates((prev) => ({
         ...prev,
-        [targetSession.id]: {
+        [sessionId]: {
           status: 'syncing',
-          lastSyncedAt: prev[targetSession.id]?.lastSyncedAt ?? record.lastSyncedAt,
-          viewers: prev[targetSession.id]?.viewers ?? 0,
+          lastSyncedAt: prev[sessionId]?.lastSyncedAt ?? record.lastSyncedAt,
+          viewers: prev[sessionId]?.viewers ?? 0,
           error: null,
         },
       }));
 
-      const res = await publishLiveSession({
-        relayUrl: record.relayUrl,
-        shareId: record.shareId,
-        writeSecret: record.writeSecret,
-        session: targetSession,
-      });
-
-      if (res.ok) {
-        lastSyncedPayloadRef.current[targetSession.id] = serialized;
-        setLiveShares((prev) => {
-          const cur = prev[targetSession.id];
-          if (!cur || cur.shareId !== record.shareId) return prev;
-          return {
-            ...prev,
-            [targetSession.id]: { ...cur, lastSyncedAt: res.updatedAt },
-          };
+      try {
+        const res = await publishLiveSession({
+          relayUrl: record.relayUrl,
+          shareId: record.shareId,
+          writeSecret: record.writeSecret,
+          session: targetSession,
+          keepalive: options?.keepalive,
         });
-        setLiveSyncStates((prev) => ({
-          ...prev,
-          [targetSession.id]: {
-            status: 'synced',
-            lastSyncedAt: res.updatedAt,
-            viewers: res.viewers,
-            error: null,
-          },
-        }));
-      } else {
-        setLiveSyncStates((prev) => ({
-          ...prev,
-          [targetSession.id]: {
-            status: 'error',
-            lastSyncedAt: prev[targetSession.id]?.lastSyncedAt ?? record.lastSyncedAt,
-            viewers: prev[targetSession.id]?.viewers ?? 0,
-            error: res.error,
-          },
-        }));
+
+        if (res.ok) {
+          lastSyncedPayloadRef.current[sessionId] = serialized;
+          setLiveShares((prev) => {
+            const cur = prev[sessionId];
+            if (!cur || cur.shareId !== record.shareId) return prev;
+            return {
+              ...prev,
+              [sessionId]: { ...cur, lastSyncedAt: res.updatedAt },
+            };
+          });
+          setLiveSyncStates((prev) => ({
+            ...prev,
+            [sessionId]: {
+              status: 'synced',
+              lastSyncedAt: res.updatedAt,
+              viewers: res.viewers,
+              error: null,
+            },
+          }));
+        } else {
+          setLiveSyncStates((prev) => ({
+            ...prev,
+            [sessionId]: {
+              status: 'error',
+              lastSyncedAt: prev[sessionId]?.lastSyncedAt ?? record.lastSyncedAt,
+              viewers: prev[sessionId]?.viewers ?? 0,
+              error: res.error,
+            },
+          }));
+        }
+      } finally {
+        inFlightSyncRef.current[sessionId] = false;
+      }
+
+      const queued = pendingSyncRef.current[sessionId];
+      if (queued && lastSyncedPayloadRef.current[sessionId] !== queued.serialized) {
+        delete pendingSyncRef.current[sessionId];
+        void pushLiveUpdate(queued.session, queued.record);
       }
     },
     [],
@@ -275,7 +309,23 @@ export function App() {
       const target = findSession(sessionId);
       if (!target) continue;
       const serialized = JSON.stringify(prepareSessionForShare(target));
-      if (lastSyncedPayloadRef.current[sessionId] === serialized) continue;
+      if (lastSyncedPayloadRef.current[sessionId] === serialized) {
+        delete pendingSyncRef.current[sessionId];
+        const existingTimer = syncTimersRef.current[sessionId];
+        if (existingTimer !== undefined) {
+          window.clearTimeout(existingTimer);
+          delete syncTimersRef.current[sessionId];
+        }
+        continue;
+      }
+
+      pendingSyncRef.current[sessionId] = {
+        session: target,
+        record,
+        serialized,
+      };
+
+      if (inFlightSyncRef.current[sessionId]) continue;
 
       const existingTimer = syncTimersRef.current[sessionId];
       if (existingTimer !== undefined) {
@@ -284,10 +334,41 @@ export function App() {
 
       syncTimersRef.current[sessionId] = window.setTimeout(() => {
         delete syncTimersRef.current[sessionId];
-        void pushLiveUpdate(target, record);
-      }, 650);
+        const latest = pendingSyncRef.current[sessionId];
+        if (!latest || lastSyncedPayloadRef.current[sessionId] === latest.serialized) {
+          delete pendingSyncRef.current[sessionId];
+          return;
+        }
+        void pushLiveUpdate(latest.session, latest.record);
+      }, LIVE_SYNC_DEBOUNCE_MS);
     }
   }, [sessions, archive, liveShares, spectatorRoute, pushLiveUpdate]);
+
+  // Flush pending live score updates if the host backgrounds or closes the tab
+  useEffect(() => {
+    if (spectatorRoute) return;
+    const flushPending = () => {
+      for (const [sessionId, timerId] of Object.entries(syncTimersRef.current)) {
+        window.clearTimeout(timerId);
+        delete syncTimersRef.current[sessionId];
+        const latest = pendingSyncRef.current[sessionId];
+        if (latest && lastSyncedPayloadRef.current[sessionId] !== latest.serialized) {
+          void pushLiveUpdate(latest.session, latest.record, { keepalive: true });
+        }
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPending();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flushPending);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flushPending);
+    };
+  }, [spectatorRoute, pushLiveUpdate]);
 
   // Retry failed/pending live syncs when regaining connectivity
   useEffect(() => {
@@ -527,6 +608,11 @@ export function App() {
   const handleSyncLiveShareNow = async (targetSession: Session) => {
     const record = liveShares[targetSession.id];
     if (!record) return;
+    const pendingTimer = syncTimersRef.current[targetSession.id];
+    if (pendingTimer !== undefined) {
+      window.clearTimeout(pendingTimer);
+      delete syncTimersRef.current[targetSession.id];
+    }
     await pushLiveUpdate(targetSession, record);
   };
 
@@ -537,6 +623,7 @@ export function App() {
       window.clearTimeout(pendingTimer);
       delete syncTimersRef.current[sessionId];
     }
+    delete pendingSyncRef.current[sessionId];
     if (record) {
       await stopLiveSession({
         relayUrl: record.relayUrl,
