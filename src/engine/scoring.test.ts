@@ -4,6 +4,8 @@ import {
   awardTennisPoint,
   createInitialLiveScore,
   formatLivePointLabel,
+  getLivePointStatusLabel,
+  normalizeLiveScore,
   resetLivePoints,
   setLivePointDirect,
   stepDownTennisPoint,
@@ -97,6 +99,53 @@ describe('Live tennis scoring (0, 15, 30, 40, AD)', () => {
     expect(s.pointsA).toBe('15');
     s = stepDownTennisPoint(s, 'teamA');
     expect(s.pointsA).toBe('0');
+  });
+
+  it('normalizes missing or partial live scores and formats team-aware status labels', () => {
+    expect(normalizeLiveScore(undefined)).toEqual({
+      gamesA: 0,
+      gamesB: 0,
+      pointsA: '0',
+      pointsB: '0',
+      noAd: false,
+      history: [],
+    });
+
+    expect(
+      normalizeLiveScore({
+        gamesA: -2,
+        gamesB: 3.9,
+        pointsA: 'AD',
+        pointsB: 'invalid' as unknown as '0',
+        noAd: true,
+      }),
+    ).toEqual({
+      gamesA: 0,
+      gamesB: 3,
+      pointsA: '40',
+      pointsB: '0',
+      noAd: true,
+      history: [],
+    });
+
+    const normal = setLivePointDirect(createInitialLiveScore(false), 'teamA', '30');
+    expect(getLivePointStatusLabel(normal)).toBeNull();
+
+    const deuce = setLivePointDirect(
+      setLivePointDirect(createInitialLiveScore(false), 'teamA', '40'),
+      'teamB',
+      '40',
+    );
+    expect(getLivePointStatusLabel(deuce)).toBe('Deuce');
+    expect(getLivePointStatusLabel({ ...deuce, noAd: true })).toBe('Deciding Point');
+
+    const advA = setLivePointDirect(createInitialLiveScore(false), 'teamA', 'AD');
+    expect(getLivePointStatusLabel(advA, { teamA: 'Alice & Bob' })).toBe(
+      'Adv Alice & Bob',
+    );
+    expect(formatLivePointLabel(advA, { teamA: 'Alice & Bob' })).toBe(
+      'Adv Alice & Bob',
+    );
   });
 });
 

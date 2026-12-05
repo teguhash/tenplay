@@ -5,24 +5,41 @@ import {
   pauseCourtMatch,
   updateCourtLiveScore,
 } from './session';
-import { awardTennisPoint } from './scoring';
+import {
+  adjustLiveGames,
+  awardTennisPoint,
+  setLivePointDirect,
+  toggleLiveNoAd,
+} from './scoring';
 import {
   buildLiveShareUrl,
   buildSnapshotShareUrl,
+  computeLiveSyncDelayMs,
+  createLiveSyncPacerState,
   decodeSessionSnapshot,
   encodeSessionSnapshot,
   fetchLiveSession,
   generateShareId,
   generateWriteSecret,
   isValidShareId,
+  LIVE_SYNC_BURST_ALLOWANCE,
+  LIVE_SYNC_DEBOUNCE_MS,
+  LIVE_SYNC_MAX_WRITES_PER_WINDOW,
+  LIVE_SYNC_PACED_INTERVAL_MS,
+  LIVE_SYNC_RATE_WINDOW_MS,
   loadLiveShares,
   normalizeRelayUrl,
+  parseRetryAfterSeconds,
   parseSpectatorHash,
   prepareSessionForShare,
   publishLiveSession,
+  recordLiveSyncCooldown,
+  recordLiveSyncWrite,
   saveLiveShares,
   stopLiveSession,
+  subscribeToLiveSession,
   toWebSocketUrl,
+  type LiveSnapshotData,
 } from './liveShare';
 
 function makeSampleSession() {
@@ -361,5 +378,248 @@ describe('shared Up Next forecast', () => {
     // Re-sharing replaces, rather than nests, a stale forecast
     expect(prep({ ...s, sharedUpcoming: { matches: [], rounds: [] } }).sharedUpcoming)
       .toEqual(shared);
+  });
+});
+
+describe('live score sync integrity and ordering', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('syncs games, current-game points, and noAd cleanly and supports keepalive', async () => {
+    let s = makeSampleSession();
+    const c2 = s.courts[1].id;
+    s = updateCourtLiveScore(s, c2, (cur) => adjustLiveGames(cur, 'teamA', 2));
+    s = updateCourtLiveScore(s, c2, (cur) => adjustLiveGames(cur, 'teamB', 1));
+    s = updateCourtLiveScore(s, c2, (cur) => setLivePointDirect(cur, 'teamA', '40'));
+    s = updateCourtLiveScore(s, c2, (cur) => setLivePointDirect(cur, 'teamB', '40'));
+    s = updateCourtLiveScore(s, c2, toggleLiveNoAd);
+
+    let storedBody = '';
+    let receivedKeepalive: boolean | undefined;
+    const mockFetch: typeof fetch = async (_input, init) => {
+      if (init?.method === 'PUT') {
+        storedBody = String(init.body ?? '');
+        receivedKeepalive = init.keepalive;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            shareId: 'k9m2p4q8',
+            updatedAt: 70_000,
+            revision: 2,
+            viewers: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      const { session } = JSON.parse(storedBody) as { session: unknown };
+      return new Response(
+        JSON.stringify({
+          shareId: 'k9m2p4q8',
+          updatedAt: 70_000,
+          revision: 2,
+          viewers: 1,
+          session,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const pub = await publishLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      writeSecret: generateWriteSecret(),
+      session: s,
+      keepalive: true,
+      fetchImpl: mockFetch,
+    });
+    expect(pub.ok).toBe(true);
+    expect(receivedKeepalive).toBe(true);
+
+    const fetched = await fetchLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      fetchImpl: mockFetch,
+    });
+    expect(fetched.ok).toBe(true);
+    if (!fetched.ok) return;
+    expect(fetched.data.session.courts[1].currentMatch?.liveScore).toEqual({
+      gamesA: 2,
+      gamesB: 1,
+      pointsA: '40',
+      pointsB: '40',
+      noAd: true,
+      history: [],
+    });
+  });
+
+  it('ignores stale HTTP snapshots that arrive after a newer WebSocket score revision', async () => {
+    let baseSession = makeSampleSession();
+    const c2 = baseSession.courts[1].id;
+    const rev1Session = updateCourtLiveScore(baseSession, c2, (cur) =>
+      awardTennisPoint(cur, 'teamA'),
+    ); // 15 - 0
+    const rev2Session = updateCourtLiveScore(rev1Session, c2, (cur) =>
+      awardTennisPoint(cur, 'teamA'),
+    ); // 30 - 0
+
+    let resolveSlowHttp!: (res: Response) => void;
+    const slowHttpPromise = new Promise<Response>((resolve) => {
+      resolveSlowHttp = resolve;
+    });
+
+    const mockFetch: typeof fetch = () => slowHttpPromise;
+
+    class FakeWebSocket {
+      static OPEN = 1;
+      static CLOSED = 3;
+      static instance: FakeWebSocket | null = null;
+      readyState = FakeWebSocket.OPEN;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(_url: string) {
+        FakeWebSocket.instance = this;
+      }
+      send() {}
+      close() {
+        this.readyState = FakeWebSocket.CLOSED;
+      }
+    }
+
+    vi.stubGlobal('fetch', mockFetch);
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    vi.stubGlobal('window', {
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+
+    const received: LiveSnapshotData[] = [];
+    const unsubscribe = subscribeToLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      onSnapshot: (data) => received.push(data),
+      onViewers: () => {},
+      onStatus: () => {},
+      onEnded: () => {},
+    });
+
+    // WebSocket delivers revision 2 (30 - 0) first
+    FakeWebSocket.instance?.onopen?.();
+    FakeWebSocket.instance?.onmessage?.({
+      data: JSON.stringify({
+        type: 'snapshot',
+        shareId: 'k9m2p4q8',
+        updatedAt: 20_000,
+        revision: 2,
+        viewers: 2,
+        session: prepareSessionForShare(rev2Session),
+      }),
+    });
+
+    // Slower initial HTTP GET resolves afterwards with stale revision 1 (15 - 0)
+    resolveSlowHttp(
+      new Response(
+        JSON.stringify({
+          shareId: 'k9m2p4q8',
+          updatedAt: 10_000,
+          revision: 1,
+          viewers: 1,
+          session: prepareSessionForShare(rev1Session),
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+
+    unsubscribe();
+
+    expect(received).toHaveLength(1);
+    expect(received[0].revision).toBe(2);
+    expect(received[0].session.courts[1].currentMatch?.liveScore?.pointsA).toBe('30');
+  });
+
+  it('adaptively paces sustained writes below the worker rate limit and honors 429 Retry-After', async () => {
+    const pacer = createLiveSyncPacerState();
+    const t0 = 100_000;
+
+    // Initial burst stays snappy at 300ms
+    for (let i = 0; i < LIVE_SYNC_BURST_ALLOWANCE; i++) {
+      expect(computeLiveSyncDelayMs(pacer, t0 + i * 400)).toBe(LIVE_SYNC_DEBOUNCE_MS);
+      recordLiveSyncWrite(pacer, t0 + i * 400);
+    }
+
+    // Once burst allowance is used, sustained taps are paced to 2_000ms from last write
+    const lastBurstWrite = t0 + (LIVE_SYNC_BURST_ALLOWANCE - 1) * 400;
+    expect(computeLiveSyncDelayMs(pacer, lastBurstWrite + 500)).toBe(
+      LIVE_SYNC_PACED_INTERVAL_MS - 500,
+    );
+
+    // Approaching the 60s window cap holds until the oldest write ages out
+    for (let i = LIVE_SYNC_BURST_ALLOWANCE; i < LIVE_SYNC_MAX_WRITES_PER_WINDOW; i++) {
+      recordLiveSyncWrite(pacer, t0 + i * 2_000);
+    }
+    const checkTime = t0 + 52_000;
+    expect(computeLiveSyncDelayMs(pacer, checkTime)).toBe(
+      t0 + LIVE_SYNC_RATE_WINDOW_MS - checkTime,
+    );
+
+    // After the 60s window passes, old writes prune and fast 300ms debounce returns
+    expect(computeLiveSyncDelayMs(pacer, t0 + 120_000)).toBe(LIVE_SYNC_DEBOUNCE_MS);
+
+    // Server Retry-After cooldown overrides debounce and clamps bounds
+    expect(recordLiveSyncCooldown(pacer, 7, t0 + 120_000)).toBe(7_000);
+    expect(computeLiveSyncDelayMs(pacer, t0 + 122_000)).toBe(5_000);
+    expect(parseRetryAfterSeconds('12')).toBe(12);
+    expect(parseRetryAfterSeconds('999')).toBe(60);
+    expect(parseRetryAfterSeconds('invalid')).toBeUndefined();
+
+    // publishLiveSession extracts Retry-After on HTTP 429 and defaults to 2s if missing
+    const s = makeSampleSession();
+    const withHeader = await publishLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      writeSecret: generateWriteSecret(),
+      session: s,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: 'Too many updates.' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '5' },
+        }),
+    });
+    expect(withHeader).toEqual({
+      ok: false,
+      status: 429,
+      retryAfterSeconds: 5,
+      error: 'Too many updates.',
+    });
+
+    const withoutHeader = await publishLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      writeSecret: generateWriteSecret(),
+      session: s,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: 'Too many updates.' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+    expect(withoutHeader).toEqual({
+      ok: false,
+      status: 429,
+      retryAfterSeconds: 2,
+      error: 'Too many updates.',
+    });
   });
 });

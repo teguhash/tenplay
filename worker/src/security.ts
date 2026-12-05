@@ -143,6 +143,7 @@ export function buildCorsHeaders(
     headers['Access-Control-Allow-Origin'] = requestOrigin;
     headers['Access-Control-Allow-Methods'] = 'GET, PUT, DELETE, OPTIONS';
     headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
+    headers['Access-Control-Expose-Headers'] = 'Retry-After';
     headers['Access-Control-Max-Age'] = '86400';
   }
 

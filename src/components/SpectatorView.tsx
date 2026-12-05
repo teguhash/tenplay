@@ -20,7 +20,7 @@ import {
   Users,
   WifiOff,
 } from 'lucide-react';
-import type { Session } from '../types';
+import type { Club, Court, Session } from '../types';
 import {
   computeClubStandings,
   computePairRankings,
@@ -38,10 +38,9 @@ import {
   previewUpcomingRounds,
 } from '../engine/scheduler';
 import {
-  createInitialLiveScore,
   formatLivePointLabel,
-  hasNonZeroLivePoints,
-  hasNonZeroLiveScore,
+  getLivePointStatusLabel,
+  normalizeLiveScore,
 } from '../engine/scoring';
 import { formatSessionSummary } from '../engine/export';
 import {
@@ -84,6 +83,182 @@ function formatClockTime(ts: number): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export interface SpectatorCourtCardProps {
+  court: Court;
+  session: Session;
+  clubs: [Club, Club] | null;
+  now: number;
+  nameOf: (id: string) => string;
+}
+
+export function SpectatorCourtCard({
+  court,
+  session,
+  clubs,
+  now,
+  nameOf,
+}: SpectatorCourtCardProps) {
+  const match = court.currentMatch;
+  const liveScore = normalizeLiveScore(match?.liveScore);
+  const teamALabel = match ? match.teamA.map(nameOf).join(' & ') : '';
+  const teamBLabel = match ? match.teamB.map(nameOf).join(' & ') : '';
+  const pointStatus = match
+    ? getLivePointStatusLabel(liveScore, {
+        teamA: teamALabel,
+        teamB: teamBLabel,
+      })
+    : null;
+
+  return (
+    <section className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xs">
+      <div className="flex items-center justify-between gap-2 border-b border-stone-100 bg-stone-50/80 px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              match ? 'bg-emerald-500' : 'bg-stone-300'
+            }`}
+          />
+          <h2 className="truncate text-sm font-extrabold text-stone-900">
+            {court.name}
+          </h2>
+          {match?.roundNumber && (
+            <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
+              Round {match.roundNumber}
+            </span>
+          )}
+          {match && liveScore.noAd && (
+            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+              No-Ad
+            </span>
+          )}
+        </div>
+
+        {match ? (
+          <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs font-semibold tabular-nums text-stone-500">
+            <Clock className="h-3.5 w-3.5" />
+            {formatElapsed(now - match.startedAt)}
+          </span>
+        ) : (
+          <span className="shrink-0 text-xs font-semibold text-stone-400">
+            Open
+          </span>
+        )}
+      </div>
+
+      {match ? (
+        <div className="p-3.5 sm:p-4">
+          {/* Scoreboard column headers */}
+          <div className="mb-1.5 grid grid-cols-[minmax(0,1fr)_3.25rem_3.25rem] items-center gap-2 px-2.5 text-[10px] font-extrabold uppercase tracking-wider text-stone-400 sm:grid-cols-[minmax(0,1fr)_3.75rem_3.75rem] sm:px-3">
+            <span>Matchup</span>
+            <span className="text-center">Games</span>
+            <span className="text-center">Points</span>
+          </div>
+
+          <div className="space-y-2">
+            {(
+              [
+                {
+                  side: 'teamA' as const,
+                  playerIds: match.teamA,
+                  teamLabel: teamALabel,
+                  clubName: clubs?.[0].name,
+                  games: liveScore.gamesA,
+                  points: liveScore.pointsA,
+                  rowCls: 'border-emerald-200/80 bg-emerald-50/55',
+                  clubBadgeCls: 'bg-emerald-100 text-emerald-900',
+                  clubDotCls: 'bg-emerald-600',
+                  playerTextCls: 'text-emerald-950',
+                  gamesTileCls: 'bg-emerald-950 text-lime-300',
+                  pointsTileCls:
+                    liveScore.pointsA === 'AD'
+                      ? 'border-amber-300 bg-amber-100 text-amber-950'
+                      : 'border-emerald-200 bg-white text-emerald-950',
+                },
+                {
+                  side: 'teamB' as const,
+                  playerIds: match.teamB,
+                  teamLabel: teamBLabel,
+                  clubName: clubs?.[1].name,
+                  games: liveScore.gamesB,
+                  points: liveScore.pointsB,
+                  rowCls: 'border-sky-200/80 bg-sky-50/55',
+                  clubBadgeCls: 'bg-sky-100 text-sky-900',
+                  clubDotCls: 'bg-sky-600',
+                  playerTextCls: 'text-sky-950',
+                  gamesTileCls: 'bg-sky-950 text-sky-100',
+                  pointsTileCls:
+                    liveScore.pointsB === 'AD'
+                      ? 'border-amber-300 bg-amber-100 text-amber-950'
+                      : 'border-sky-200 bg-white text-sky-950',
+                },
+              ] as const
+            ).map((row) => (
+              <div
+                key={row.side}
+                className={`grid grid-cols-[minmax(0,1fr)_3.25rem_3.25rem] items-center gap-2 rounded-xl border px-2.5 py-2.5 sm:grid-cols-[minmax(0,1fr)_3.75rem_3.75rem] sm:px-3 ${row.rowCls}`}
+              >
+                <div className="min-w-0">
+                  {row.clubName && (
+                    <span
+                      className={`mb-1 inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${row.clubBadgeCls}`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${row.clubDotCls}`}
+                      />
+                      <span className="truncate">{row.clubName}</span>
+                    </span>
+                  )}
+                  <div className="space-y-0.5">
+                    {row.playerIds.map((pid) => (
+                      <div
+                        key={pid}
+                        className={`truncate text-sm font-extrabold leading-snug ${row.playerTextCls}`}
+                      >
+                        {nameOf(pid)}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div
+                  aria-label={`${row.teamLabel} games`}
+                  className={`flex h-10 items-center justify-center rounded-xl font-mono text-lg font-black tabular-nums shadow-2xs sm:h-11 sm:text-xl ${row.gamesTileCls}`}
+                >
+                  {row.games}
+                </div>
+
+                <div
+                  aria-label={`${row.teamLabel} points`}
+                  className={`flex h-10 items-center justify-center rounded-xl border font-mono text-base font-black tabular-nums shadow-2xs sm:h-11 sm:text-lg ${row.pointsTileCls}`}
+                >
+                  {row.points}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {pointStatus && (
+            <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950 ring-1 ring-amber-200/80">
+              <span className="truncate">{pointStatus}</span>
+              <span className="shrink-0 font-mono text-[11px] font-extrabold tabular-nums text-amber-800">
+                {liveScore.pointsA} – {liveScore.pointsB}
+              </span>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="px-4 py-7 text-center text-xs text-stone-400">
+          {session.courtFlow === 'synchronized' &&
+          court.completedRoundNumber === session.currentRound &&
+          session.courts.some((c) => c.currentMatch !== null)
+            ? `Finished Round ${session.currentRound} — waiting for other courts`
+            : 'No match currently on this court'}
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function SpectatorView({
@@ -627,124 +802,17 @@ export function SpectatorView({
 
             {/* Active Courts Grid */}
             {!isFinished && (
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                {session.courts.map((court) => {
-                  const match = court.currentMatch;
-                  const liveScore = match?.liveScore ?? createInitialLiveScore();
-                  const showScore =
-                    hasNonZeroLiveScore(match?.liveScore) ||
-                    hasNonZeroLivePoints(match?.liveScore);
-
-                  return (
-                    <section
-                      key={court.id}
-                      className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2 border-b border-stone-100 bg-stone-50/80 px-4 py-2.5">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`h-2 w-2 rounded-full ${
-                              match ? 'bg-emerald-500' : 'bg-stone-300'
-                            }`}
-                          />
-                          <h2 className="text-sm font-extrabold text-stone-900">
-                            {court.name}
-                          </h2>
-                          {match?.roundNumber && (
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
-                              Round {match.roundNumber}
-                            </span>
-                          )}
-                        </div>
-
-                        {match ? (
-                          <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-stone-500">
-                            <Clock className="h-3.5 w-3.5" />
-                            {formatElapsed(now - match.startedAt)}
-                          </span>
-                        ) : (
-                          <span className="text-xs font-semibold text-stone-400">
-                            Open
-                          </span>
-                        )}
-                      </div>
-
-                      {match ? (
-                        <div className="p-4">
-                          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
-                            {/* Team A */}
-                            <div className="min-w-0 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3">
-                              {clubs && (
-                                <span className="mb-1 inline-block rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900">
-                                  {clubs[0].name}
-                                </span>
-                              )}
-                              <div className="space-y-0.5">
-                                {match.teamA.map((pid) => (
-                                  <div
-                                    key={pid}
-                                    className="truncate text-sm font-extrabold text-emerald-950"
-                                  >
-                                    {nameOf(pid)}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-
-                            {/* Live Score Center */}
-                            <div className="flex flex-col items-center justify-center text-center">
-                              {showScore ? (
-                                <>
-                                  <div className="rounded-xl bg-emerald-950 px-3 py-1.5 font-mono text-lg font-black text-lime-300 shadow-xs">
-                                    {liveScore.gamesA}
-                                    <span className="mx-1 text-emerald-500">–</span>
-                                    {liveScore.gamesB}
-                                  </div>
-                                  {hasNonZeroLivePoints(match.liveScore) && (
-                                    <span className="mt-1 font-mono text-xs font-bold text-stone-600">
-                                      {formatLivePointLabel(liveScore)}
-                                    </span>
-                                  )}
-                                </>
-                              ) : (
-                                <span className="rounded-full bg-stone-100 px-2.5 py-1 text-xs font-black text-stone-400">
-                                  VS
-                                </span>
-                              )}
-                            </div>
-
-                            {/* Team B */}
-                            <div className="min-w-0 rounded-xl border border-sky-200/80 bg-sky-50/50 p-3 text-right">
-                              {clubs && (
-                                <span className="mb-1 inline-block rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-extrabold text-sky-900">
-                                  {clubs[1].name}
-                                </span>
-                              )}
-                              <div className="space-y-0.5">
-                                {match.teamB.map((pid) => (
-                                  <div
-                                    key={pid}
-                                    className="truncate text-sm font-extrabold text-sky-950"
-                                  >
-                                    {nameOf(pid)}
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="px-4 py-7 text-center text-xs text-stone-400">
-                          {session.courtFlow === 'synchronized' &&
-                          court.completedRoundNumber === session.currentRound &&
-                          session.courts.some((c) => c.currentMatch !== null)
-                            ? `Finished Round ${session.currentRound} — waiting for other courts`
-                            : 'No match currently on this court'}
-                        </div>
-                      )}
-                    </section>
-                  );
-                })}
+              <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+                {session.courts.map((court) => (
+                  <SpectatorCourtCard
+                    key={court.id}
+                    court={court}
+                    session={session}
+                    clubs={clubs}
+                    now={now}
+                    nameOf={nameOf}
+                  />
+                ))}
               </div>
             )}
 
@@ -756,29 +824,37 @@ export function SpectatorView({
                   Matches on Hold ({session.pausedMatches!.length})
                 </h2>
                 <ul className="mt-2.5 space-y-2">
-                  {session.pausedMatches!.map((pm) => (
-                    <li
-                      key={pm.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white px-3.5 py-2.5"
-                    >
-                      <div className="text-sm font-bold text-stone-900">
-                        {pm.teamA.map(nameOf).join(' & ')}{' '}
-                        <span className="text-xs font-black text-stone-400">
-                          vs
-                        </span>{' '}
-                        {pm.teamB.map(nameOf).join(' & ')}
-                      </div>
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="rounded-md bg-emerald-950 px-2 py-0.5 font-mono font-black text-lime-300">
-                          {pm.liveScore.gamesA} – {pm.liveScore.gamesB}
-                        </span>
-                        <span className="font-mono font-bold text-stone-600">
-                          {formatLivePointLabel(pm.liveScore)}
-                        </span>
-                        <span className="text-stone-400">· {pm.courtName}</span>
-                      </div>
-                    </li>
-                  ))}
+                  {session.pausedMatches!.map((pm) => {
+                    const pausedScore = normalizeLiveScore(pm.liveScore);
+                    const pausedTeamA = pm.teamA.map(nameOf).join(' & ');
+                    const pausedTeamB = pm.teamB.map(nameOf).join(' & ');
+                    return (
+                      <li
+                        key={pm.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white px-3.5 py-2.5"
+                      >
+                        <div className="text-sm font-bold text-stone-900">
+                          {pausedTeamA}{' '}
+                          <span className="text-xs font-black text-stone-400">
+                            vs
+                          </span>{' '}
+                          {pausedTeamB}
+                        </div>
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="rounded-md bg-emerald-950 px-2 py-0.5 font-mono font-black tabular-nums text-lime-300">
+                            {pausedScore.gamesA} – {pausedScore.gamesB}
+                          </span>
+                          <span className="font-mono font-bold tabular-nums text-stone-600">
+                            {formatLivePointLabel(pausedScore, {
+                              teamA: pausedTeamA,
+                              teamB: pausedTeamB,
+                            })}
+                          </span>
+                          <span className="text-stone-400">· {pm.courtName}</span>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               </section>
             )}
