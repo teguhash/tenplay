@@ -493,7 +493,7 @@ export function SpectatorView({
   // Loading state (before first session arrives)
   if (!session && !endedReason && !errorMessage) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-4">
+      <div className="flex min-h-app flex-col items-center justify-center bg-stone-50 px-4">
         <div className="w-full max-w-sm rounded-3xl border border-stone-200 bg-white p-8 text-center shadow-xs">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-950 text-lime-300">
             <Loader2 className="h-6 w-6 animate-spin" />
@@ -538,7 +538,7 @@ export function SpectatorView({
             'This link may have expired, ended, or been cut off.';
 
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-4">
+      <div className="flex min-h-app flex-col items-center justify-center bg-stone-50 px-4">
         <div className="w-full max-w-sm rounded-3xl border border-stone-200 bg-white p-7 text-center shadow-xs">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-100 text-amber-800">
             <AlertCircle className="h-6 w-6" />
@@ -587,9 +587,9 @@ export function SpectatorView({
   const reversedHistory = [...session.matchHistory].reverse();
 
   return (
-    <div className="min-h-screen bg-stone-50 pb-20">
+    <div className="min-h-app bg-stone-50 pb-20">
       {/* Sticky Spectator Header */}
-      <header className="sticky top-0 z-20 bg-emerald-950 pt-[env(safe-area-inset-top)] text-white shadow-sm">
+      <header className="sticky top-(--app-top-gap) z-20 bg-emerald-950 text-white shadow-sm">
         <div className="mx-auto max-w-5xl px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">

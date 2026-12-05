@@ -1,11 +1,39 @@
 @import "tailwindcss";
 
+/*
+ * Home screen app (standalone): iOS lays a light blur over the top edge so the
+ * dark clock/battery stay readable. Reserve a light strip there so the blur
+ * blends in instead of smearing over the dark header. Tune the height here.
+ */
+:root {
+  --app-top-gap: 0px;
+}
+
+@media (display-mode: standalone) {
+  :root {
+    --app-top-gap: max(env(safe-area-inset-top), 2rem);
+  }
+  body {
+    padding-top: var(--app-top-gap);
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset-inline: 0;
+    top: 0;
+    z-index: 40;
+    height: var(--app-top-gap);
+    background-color: var(--color-stone-50);
+  }
+}
+
+@utility min-h-app {
+  min-height: calc(100vh - var(--app-top-gap));
+}
+
 @layer base {
   html {
     font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     -webkit-tap-highlight-color: transparent;
-    /* iOS 26+ tints the status bar area from the document background,
-       so match the dark header instead of the light page body. */
-    background-color: var(--color-emerald-950);
   }
 }
