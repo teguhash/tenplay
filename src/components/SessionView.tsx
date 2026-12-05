@@ -415,8 +415,8 @@ export function SessionView({
                 onClick={onOpenShare}
                 title={
                   isLiveSharing
-                    ? 'Live spectator link is active — tap to copy or manage'
-                    : 'Share live spectator link with players'
+                    ? 'Live link is active — tap to copy or manage'
+                    : 'Share live link with players'
                 }
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
                   isLiveSharing
