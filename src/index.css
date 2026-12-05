@@ -4,5 +4,8 @@
   html {
     font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     -webkit-tap-highlight-color: transparent;
+    /* iOS 26+ tints the status bar area from the document background,
+       so match the dark header instead of the light page body. */
+    background-color: var(--color-emerald-950);
   }
 }
