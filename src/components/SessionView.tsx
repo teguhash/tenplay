@@ -1,6 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
-  Armchair,
   Check,
   FileJson,
   Flag,
@@ -43,6 +42,7 @@ import { isRoundInProgress } from '../engine/session';
 import { formatLivePointLabel } from '../engine/scoring';
 import { CourtCard } from './CourtCard';
 import { UpcomingPreview } from './UpcomingPreview';
+import { WaitingBench } from './WaitingBench';
 import { PlayersPanel } from './PlayersPanel';
 import { HistoryPanel } from './HistoryPanel';
 import { PlayerSuggestInput } from './PlayerSuggestInput';
@@ -188,6 +188,12 @@ export function SessionView({
       waitingPlayers.filter((p) => p.clubId === clubs[1].id),
     ] as const;
   }, [clubs, waitingPlayers]);
+
+  const pausedPlayers = useMemo(() => {
+    return session.players
+      .filter((p) => p.status === 'paused' && !stats[p.id]?.isOnCourt)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [session.players, stats]);
 
   const availableFixedPairs = useMemo(() => {
     if (!isFixedDoubles) return [];
@@ -902,114 +908,15 @@ export function SessionView({
             />
 
             {/* Compact Waiting Bench */}
-            <section className="overflow-hidden rounded-2xl border border-stone-200 bg-white p-4 shadow-md shadow-stone-900/10">
-              <div className="-mx-4 -mt-4 mb-1 border-b border-stone-200 bg-stone-100 px-4 py-3 flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-1.5 text-sm font-bold text-stone-900">
-                  <Armchair className="h-4 w-4 text-emerald-800" />
-                  Waiting Bench ({waitingPlayers.length})
-                </h2>
-                <span className="text-xs text-stone-500">
-                  Priority order by fewest games &amp; longest rest
-                </span>
-              </div>
-
-              {waitingPlayers.length === 0 ? (
-                <p className="mt-2.5 text-xs text-stone-500">
-                  All active players are currently on court!
-                </p>
-              ) : clubs && waitingByClub ? (
-                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {clubs.map((club, clubIdx) => {
-                    const list = waitingByClub[clubIdx];
-                    const perSide = session.mode === 'doubles' ? 2 : 1;
-                    const boxCls =
-                      clubIdx === 0
-                        ? 'border-emerald-200/80 bg-emerald-50/40'
-                        : 'border-sky-200/80 bg-sky-50/40';
-                    const dotCls =
-                      clubIdx === 0 ? 'bg-emerald-600' : 'bg-sky-600';
-                    const titleCls =
-                      clubIdx === 0 ? 'text-emerald-950' : 'text-sky-950';
-                    const nextChipCls =
-                      clubIdx === 0
-                        ? 'border-emerald-200 bg-emerald-100/70 text-emerald-950'
-                        : 'border-sky-200 bg-sky-100/70 text-sky-950';
-
-                    return (
-                      <div
-                        key={club.id}
-                        className={`rounded-xl border p-3 ${boxCls}`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1.5 text-xs font-extrabold ${titleCls}`}
-                          >
-                            <span className={`h-2 w-2 rounded-full ${dotCls}`} />
-                            {club.name}
-                          </span>
-                          <span className="text-[11px] font-semibold text-stone-500">
-                            {list.length} waiting
-                          </span>
-                        </div>
-                        {list.length === 0 ? (
-                          <p className="mt-2 text-xs text-stone-400">
-                            All active players on court
-                          </p>
-                        ) : (
-                          <div className="mt-2 flex flex-wrap gap-1.5">
-                            {list.map((player, idx) => {
-                              const st = stats[player.id];
-                              return (
-                                <div
-                                  key={player.id}
-                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold ${
-                                    idx < perSide
-                                      ? nextChipCls
-                                      : 'border-stone-200 bg-white text-stone-700'
-                                  }`}
-                                >
-                                  <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white text-[10px] font-black text-stone-500">
-                                    {idx + 1}
-                                  </span>
-                                  <span>{player.name}</span>
-                                  <span className="text-[10px] font-semibold text-stone-500">
-                                    {st?.gamesPlayed ?? 0}g
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {waitingPlayers.map((player, idx) => {
-                    const st = stats[player.id];
-                    return (
-                      <div
-                        key={player.id}
-                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold ${
-                          idx < playersRequiredForMode(session.mode)
-                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
-                            : 'border-stone-200 bg-stone-50 text-stone-700'
-                        }`}
-                      >
-                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-white text-[10px] font-black text-stone-500 shadow-2xs">
-                          {idx + 1}
-                        </span>
-                        <span>{player.name}</span>
-                        <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[11px] font-semibold text-stone-500">
-                          {st?.gamesPlayed ?? 0}g
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+            <WaitingBench
+              session={session}
+              stats={stats}
+              clubs={clubs}
+              waitingPlayers={waitingPlayers}
+              waitingByClub={waitingByClub}
+              pausedPlayers={pausedPlayers}
+              onTogglePlayerStatus={onTogglePlayerStatus}
+            />
           </div>
         )}
 
