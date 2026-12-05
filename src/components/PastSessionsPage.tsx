@@ -22,8 +22,8 @@ export function PastSessionsPage({
   onOpenTransfer,
 }: PastSessionsPageProps) {
   return (
-    <div className="min-h-screen bg-stone-50 pb-16">
-      <header className="sticky top-0 z-20 bg-emerald-950 pt-[env(safe-area-inset-top)] text-white shadow-sm">
+    <div className="min-h-app bg-stone-50 pb-16">
+      <header className="sticky top-(--app-top-gap) z-20 bg-emerald-950 text-white shadow-sm">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-4">
           <div className="flex items-center gap-2.5">
             <button
