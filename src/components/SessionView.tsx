@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  Armchair,
   Check,
   FileJson,
   Flag,
@@ -901,9 +902,10 @@ export function SessionView({
             />
 
             {/* Compact Waiting Bench */}
-            <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-bold text-stone-900">
+            <section className="overflow-hidden rounded-2xl border border-stone-200 bg-white p-4 shadow-md shadow-stone-900/10">
+              <div className="-mx-4 -mt-4 mb-1 border-b border-stone-200 bg-stone-100 px-4 py-3 flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-1.5 text-sm font-bold text-stone-900">
+                  <Armchair className="h-4 w-4 text-emerald-800" />
                   Waiting Bench ({waitingPlayers.length})
                 </h2>
                 <span className="text-xs text-stone-500">

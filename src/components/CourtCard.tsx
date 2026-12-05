@@ -241,9 +241,19 @@ export function CourtCard({
       : [];
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-xs">
-      {/* Court Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-stone-100 bg-stone-50/80 px-4 py-3">
+    <div
+      className={`overflow-hidden rounded-2xl border bg-white shadow-md shadow-stone-900/10 ${
+        match ? 'border-emerald-900' : 'border-stone-200'
+      }`}
+    >
+      {/* Court Header: dark green when a match is live so stacked courts read as separate blocks */}
+      <div
+        className={`flex items-center justify-between gap-2 px-4 py-3 ${
+          match
+            ? 'bg-emerald-900'
+            : 'border-b border-stone-100 bg-stone-50/80'
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-2">
           {isRenaming ? (
             <form
@@ -273,18 +283,26 @@ export function CourtCard({
             >
               <span
                 className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                  match ? 'bg-emerald-500' : 'bg-stone-300'
+                  match ? 'bg-lime-300' : 'bg-stone-300'
                 }`}
               />
-              <h3 className="truncate text-base font-bold text-stone-900">
+              <h3
+                className={`truncate text-base font-bold ${
+                  match ? 'text-white' : 'text-stone-900'
+                }`}
+              >
                 {court.name}
               </h3>
-              <Pencil className="h-3.5 w-3.5 shrink-0 text-stone-400 opacity-0 transition group-hover:opacity-100" />
+              <Pencil
+                className={`h-3.5 w-3.5 shrink-0 opacity-0 transition group-hover:opacity-100 ${
+                  match ? 'text-emerald-200' : 'text-stone-400'
+                }`}
+              />
             </button>
           )}
 
           {match?.roundNumber ? (
-            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-900">
+            <span className="rounded-full bg-lime-200 px-2 py-0.5 text-[11px] font-bold text-emerald-950">
               R{match.roundNumber}
             </span>
           ) : null}
@@ -292,7 +310,7 @@ export function CourtCard({
 
         <div className="flex items-center gap-2">
           {match ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-stone-200/70 px-2.5 py-1 font-mono text-xs font-semibold text-stone-700">
+            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-50">
               <Clock className="h-3 w-3" />
               {formatDuration(now - match.startedAt)}
             </span>
