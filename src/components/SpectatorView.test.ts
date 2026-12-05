@@ -125,6 +125,6 @@ describe('SpectatorCourtCard current game score display', () => {
     const session = makeActiveSession();
     const html = renderCourt(session, 1);
     expect(html).toContain('Open');
-    expect(html).toContain('No match currently on this court');
+    expect(html).toContain('No active match');
   });
 });

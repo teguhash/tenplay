@@ -102,7 +102,7 @@ export function ShareSessionModal({
       await navigator.clipboard.writeText(text);
       markCopied(key);
     } catch {
-      setFeedbackError('Could not access clipboard. Select and copy the link manually.');
+      setFeedbackError('Could not copy. Select and copy the link manually.');
     }
   };
 
@@ -151,7 +151,7 @@ export function ShareSessionModal({
       markCopied('snapshot');
       onSnapshotCopied?.();
     } catch {
-      setFeedbackError('Could not copy snapshot link to clipboard.');
+      setFeedbackError('Could not copy snapshot link.');
     }
   };
 
@@ -160,7 +160,7 @@ export function ShareSessionModal({
       const url = await buildSnapshotShareUrl(session, window.location.href);
       window.open(url, '_blank', 'noopener,noreferrer');
     } catch {
-      setFeedbackError('Could not build snapshot preview.');
+      setFeedbackError('Could not open snapshot preview.');
     }
   };
 
@@ -175,7 +175,7 @@ export function ShareSessionModal({
     }
     const normalized = normalizeRelayUrl(trimmed);
     if (!normalized) {
-      setFeedbackError('Enter a valid https:// worker URL (or http://localhost:8787 for local dev).');
+      setFeedbackError('Enter a valid https:// server URL (or http://localhost:8787 for local dev).');
       return;
     }
     onSaveCustomRelayUrl(normalized);
@@ -198,10 +198,10 @@ export function ShareSessionModal({
             <Share2 className="h-5 w-5 text-emerald-800" />
             <div>
               <h2 className="text-base font-bold text-stone-900">
-                Share Spectator View
+                Share with Players
               </h2>
               <p className="text-xs text-stone-500">
-                Read-only courts, next matches &amp; rankings for players
+                Live courts, up next &amp; rankings
               </p>
             </div>
           </div>
@@ -238,10 +238,10 @@ export function ShareSessionModal({
                 </span>
                 <div>
                   <h3 className="text-sm font-extrabold text-emerald-950">
-                    Live Spectator Link
+                    Live Link
                   </h3>
                   <p className="text-[11px] text-emerald-900/75">
-                    Auto-updates as you score &amp; rotate courts
+                    Stays updated as you score
                   </p>
                 </div>
               </div>
@@ -263,14 +263,14 @@ export function ShareSessionModal({
                     readOnly
                     value={liveUrl}
                     onFocus={(e) => e.currentTarget.select()}
-                    aria-label="Live spectator link"
+                    aria-label="Live link"
                     className="min-w-0 flex-1 bg-transparent font-mono text-xs font-semibold text-stone-800 focus:outline-none"
                   />
                   <a
                     href={liveUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    title="Open spectator view in a new tab"
+                    title="Open live view in a new tab"
                     className="rounded-lg p-1.5 text-stone-500 transition hover:bg-stone-100 hover:text-emerald-900"
                   >
                     <ExternalLink className="h-4 w-4" />
@@ -320,15 +320,15 @@ export function ShareSessionModal({
                     {syncState.status === 'syncing' ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Syncing update…
+                        Updating…
                       </>
                     ) : syncState.status === 'error' ? (
                       <span className="font-semibold text-red-700">
-                        Sync paused — offline or server unreachable
+                        Offline — will retry
                       </span>
                     ) : (
                       <span>
-                        Synced {formatRelativeTime(syncState.lastSyncedAt ?? liveShare.lastSyncedAt)}
+                        Updated {formatRelativeTime(syncState.lastSyncedAt ?? liveShare.lastSyncedAt)}
                         {syncState.viewers > 0
                           ? ` · ${syncState.viewers} watching`
                           : ''}
@@ -341,7 +341,7 @@ export function ShareSessionModal({
                       type="button"
                       onClick={() => void onSyncLiveShareNow(session)}
                       disabled={syncState.status === 'syncing'}
-                      title="Push latest state now"
+                      title="Update now"
                       className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-900 transition hover:bg-emerald-50 disabled:opacity-50"
                     >
                       <RefreshCw className="h-3 w-3" />
@@ -362,9 +362,7 @@ export function ShareSessionModal({
             ) : effectiveRelay ? (
               <div className="mt-3.5 space-y-2.5">
                 <p className="text-xs leading-relaxed text-emerald-950/80">
-                  Players open one short link to see live scores, upcoming
-                  matches, and rankings—even when you lock your phone. Only this
-                  device can update the session.
+                  One link to follow along. Only you can edit.
                 </p>
                 <button
                   type="button"
@@ -375,7 +373,7 @@ export function ShareSessionModal({
                   {starting ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      Starting live link…
+                      Starting…
                     </>
                   ) : (
                     <>
@@ -388,10 +386,7 @@ export function ShareSessionModal({
             ) : (
               <div className="mt-3 space-y-2.5">
                 <p className="text-xs leading-relaxed text-emerald-950/80">
-                  Live auto-updating links use a tiny free Cloudflare Worker
-                  (included in <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">worker/</code>).
-                  Deploy it once and set <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">VITE_LIVE_SHARE_URL</code>,
-                  or connect a relay URL below.
+                  Connect a server to enable live updates.
                 </p>
                 <button
                   type="button"
@@ -399,7 +394,7 @@ export function ShareSessionModal({
                   className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-900 transition hover:bg-emerald-50"
                 >
                   <Server className="h-3.5 w-3.5" />
-                  {showRelayConfig ? 'Hide Relay Settings' : 'Connect Live Server URL'}
+                  {showRelayConfig ? 'Hide Server Settings' : 'Set Up Server'}
                 </button>
               </div>
             )}
@@ -410,7 +405,7 @@ export function ShareSessionModal({
                 {!showRelayConfig && effectiveRelay ? (
                   <div className="flex items-center justify-between gap-2 text-[11px] text-emerald-900/75">
                     <span className="truncate font-mono">
-                      Relay: {effectiveRelay}
+                      Server: {effectiveRelay}
                     </span>
                     <button
                       type="button"
@@ -426,7 +421,7 @@ export function ShareSessionModal({
                 ) : (
                   <form onSubmit={handleSaveRelay} className="space-y-2">
                     <label className="block text-[11px] font-bold text-emerald-950">
-                      Cloudflare Worker URL
+                      Live Server URL
                     </label>
                     <div className="flex gap-2">
                       <input
@@ -457,10 +452,10 @@ export function ShareSessionModal({
               </span>
               <div>
                 <h3 className="text-sm font-bold text-stone-900">
-                  Instant Snapshot Link
+                  Snapshot Link
                 </h3>
                 <p className="text-[11px] text-stone-500">
-                  Zero-server read-only view of right now (re-share after updates)
+                  One-time view — won&apos;t update
                 </p>
               </div>
             </div>
@@ -474,12 +469,12 @@ export function ShareSessionModal({
                 {copiedKey === 'snapshot' ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-emerald-700" />
-                    Snapshot Link Copied!
+                    Snapshot Copied!
                   </>
                 ) : (
                   <>
                     <Link2 className="h-3.5 w-3.5 text-emerald-800" />
-                    Copy Snapshot Link
+                    Copy Snapshot
                   </>
                 )}
               </button>
@@ -487,7 +482,7 @@ export function ShareSessionModal({
               <button
                 type="button"
                 onClick={() => void handleOpenSnapshotPreview()}
-                title="Preview snapshot spectator view in a new tab"
+                title="Preview snapshot in a new tab"
                 className="inline-flex items-center justify-center gap-1 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-xs font-bold text-stone-600 transition hover:bg-stone-100"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -507,12 +502,12 @@ export function ShareSessionModal({
             {copiedKey === 'summary' ? (
               <>
                 <Check className="h-3.5 w-3.5 text-emerald-700" />
-                Text Summary Copied!
+                Summary Copied!
               </>
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5 text-stone-500" />
-                Copy Text Summary for Group Chat
+                Copy for Group Chat
               </>
             )}
           </button>

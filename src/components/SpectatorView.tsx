@@ -254,7 +254,7 @@ export function SpectatorCourtCard({
           court.completedRoundNumber === session.currentRound &&
           session.courts.some((c) => c.currentMatch !== null)
             ? `Finished Round ${session.currentRound} — waiting for other courts`
-            : 'No match currently on this court'}
+            : 'No active match'}
         </div>
       )}
     </section>
@@ -303,7 +303,7 @@ export function SpectatorView({
       void decodeSessionSnapshot(route.encoded).then((decoded) => {
         if (cancelled) return;
         if (!decoded) {
-          setErrorMessage('This snapshot link appears invalid or incomplete.');
+          setErrorMessage('This snapshot link is invalid or incomplete.');
           setStatus('error');
           return;
         }
@@ -324,7 +324,7 @@ export function SpectatorView({
 
     if (!relayUrl) {
       setErrorMessage(
-        'Live sharing server is not configured for this Tenplay deployment.',
+        'Live sharing is not set up on this server.',
       );
       setStatus('error');
       return () => {
@@ -500,11 +500,11 @@ export function SpectatorView({
           </div>
           <h1 className="mt-4 text-lg font-extrabold text-stone-900">
             {route.kind === 'live'
-              ? 'Connecting to live session…'
-              : 'Opening shared snapshot…'}
+              ? 'Joining live session…'
+              : 'Opening snapshot…'}
           </h1>
           <p className="mt-1 text-xs text-stone-500">
-            Loading current courts, upcoming matches, and rankings.
+            Loading courts, up next, and rankings.
           </p>
           <button
             type="button"
@@ -523,19 +523,19 @@ export function SpectatorView({
   if (!session) {
     const title =
       endedReason === 'stopped'
-        ? 'Live sharing ended'
+        ? 'Sharing ended'
         : endedReason === 'expired'
-          ? 'Live link expired'
+          ? 'Link expired'
           : endedReason === 'not_found'
-            ? 'Session link not found'
-            : 'Could not open shared link';
+            ? 'Link not found'
+            : 'Could not open link';
     const description =
       endedReason === 'stopped'
-        ? 'The match manager stopped sharing this session.'
+        ? 'The host stopped this link.'
         : endedReason === 'expired'
-          ? 'Live links automatically expire after 48 hours of inactivity.'
+          ? 'Live links expire after 48 hours of inactivity.'
           : errorMessage ??
-            'This link may have expired, been stopped, or been copied incompletely.';
+            'This link may have expired, ended, or been cut off.';
 
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-stone-50 px-4">
@@ -647,7 +647,7 @@ export function SpectatorView({
               ) : endedReason ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 font-bold text-amber-200">
                   <WifiOff className="h-3 w-3" />
-                  {endedReason === 'stopped' ? 'Sharing ended' : 'Link expired'}
+                  {endedReason === 'stopped' ? 'Ended' : 'Expired'}
                 </span>
               ) : status === 'live' ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-lime-300/20 px-2 py-0.5 font-extrabold text-lime-200">
@@ -666,7 +666,7 @@ export function SpectatorView({
                 </span>
               )}
 
-              <span className="text-emerald-200/90">Read-only spectator view</span>
+              <span className="text-emerald-200/90">View-only</span>
             </div>
 
             <div className="flex items-center gap-2.5 text-emerald-200/85">
@@ -733,8 +733,8 @@ export function SpectatorView({
           <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950">
             <span>
               {endedReason === 'stopped'
-                ? 'Live updates were stopped by the match manager. Showing the last received state.'
-                : 'This live link expired. Showing the last received state.'}
+                ? 'Host ended live sharing. Showing the last score.'
+                : 'This live link expired. Showing the last score.'}
             </span>
           </div>
         )}
@@ -869,7 +869,7 @@ export function SpectatorView({
                     : 'Upcoming Rounds'}
                 </h2>
                 <p className="mt-0.5 text-xs text-stone-500">
-                  Projected matchups based on fair rotation.
+                  Projected based on fair rotation.
                 </p>
 
                 {session.courtFlow === 'independent' ? (

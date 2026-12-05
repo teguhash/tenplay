@@ -232,7 +232,11 @@ export function SessionResultsView({
                 <button
                   type="button"
                   onClick={onOpenShare}
-                  title="Share read-only link with players"
+                  title={
+                    isLiveSharing
+                      ? 'Live link is active — tap to copy or manage'
+                      : 'Share link with players'
+                  }
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition ${
                     isLiveSharing
                       ? 'bg-emerald-800 text-lime-200 ring-1 ring-lime-300/60 hover:bg-emerald-700'
