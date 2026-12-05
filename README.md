@@ -39,7 +39,7 @@ This repository includes [`.github/workflows/deploy.yml`](.github/workflows/depl
 To enable it once on GitHub:
 1. Open **Settings → Pages** in your repository.
 2. Under **Build and deployment → Source**, select **GitHub Actions**.
-3. Push to `main` — your app will be live at `https://teguhash.github.io/tenplay/`.
+3. Push to `main` — your app will be live at `https://tenplay.app/` (custom domain, set in repo Settings → Pages).
 
 ## Enabling Live Spectator Sharing (Optional Free Cloudflare Worker)
 
