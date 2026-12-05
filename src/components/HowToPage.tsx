@@ -294,7 +294,7 @@ export function HowToPage({ onBackHome, onStartNewSession }: HowToPageProps) {
 
   return (
     <div className="min-h-screen bg-stone-50 pb-16">
-      <header className="sticky top-0 z-20 bg-emerald-950 text-white shadow-sm">
+      <header className="sticky top-0 z-20 bg-emerald-950 pt-[env(safe-area-inset-top)] text-white shadow-sm">
         <div className="mx-auto flex max-w-2xl items-center gap-2.5 px-4 py-4">
           <button
             type="button"

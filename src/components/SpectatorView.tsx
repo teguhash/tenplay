@@ -589,7 +589,7 @@ export function SpectatorView({
   return (
     <div className="min-h-screen bg-stone-50 pb-20">
       {/* Sticky Spectator Header */}
-      <header className="sticky top-0 z-20 bg-emerald-950 text-white shadow-sm">
+      <header className="sticky top-0 z-20 bg-emerald-950 pt-[env(safe-area-inset-top)] text-white shadow-sm">
         <div className="mx-auto max-w-5xl px-4 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">

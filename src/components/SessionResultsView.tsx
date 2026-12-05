@@ -167,7 +167,7 @@ export function SessionResultsView({
   return (
     <div className="min-h-screen bg-stone-50 pb-20">
       {/* Header */}
-      <header className="bg-emerald-950 text-white shadow-sm">
+      <header className="bg-emerald-950 pt-[env(safe-area-inset-top)] text-white shadow-sm">
         <div className="mx-auto max-w-4xl px-4 py-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">

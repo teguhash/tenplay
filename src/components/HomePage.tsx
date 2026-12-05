@@ -149,7 +149,7 @@ export function HomePage({
   return (
     <div className="min-h-screen bg-stone-50 pb-16">
       {/* Branded Hero Header */}
-      <header className="bg-emerald-950 text-white shadow-sm">
+      <header className="bg-emerald-950 pt-[env(safe-area-inset-top)] text-white shadow-sm">
         <div className="mx-auto flex max-w-2xl flex-col items-center px-4 py-10 text-center">
           <TenplayLogo className="h-16 w-16 rounded-2xl shadow-md ring-1 ring-emerald-700/70" />
           <h1 className="mt-4 text-3xl font-black tracking-tight">Tenplay</h1>
