@@ -41,8 +41,8 @@ export function UpcomingPreview({
       : upcomingRounds.length > 0;
 
   return (
-    <section className="rounded-2xl border border-stone-200 bg-white p-4 shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section className="overflow-hidden rounded-2xl border border-stone-200 bg-white p-4 shadow-md shadow-stone-900/10">
+      <div className="-mx-4 -mt-4 mb-1 border-b border-stone-200 bg-stone-100 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="flex items-center gap-1.5 text-sm font-bold text-stone-900">
             <CalendarClock className="h-4 w-4 text-emerald-800" />
