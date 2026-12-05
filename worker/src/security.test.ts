@@ -70,6 +70,7 @@ describe('worker origin allowlist and CORS headers', () => {
     expect(allowed['Access-Control-Allow-Origin']).toBe('https://tenplay.app');
     expect(allowed['Vary']).toBe('Origin');
     expect(allowed['Access-Control-Allow-Methods']).toContain('PUT');
+    expect(allowed['Access-Control-Expose-Headers']).toContain('Retry-After');
 
     const disallowed = buildCorsHeaders('https://evil.example.com', policy);
     expect(disallowed['Access-Control-Allow-Origin']).toBeUndefined();

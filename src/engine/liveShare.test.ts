@@ -14,17 +14,27 @@ import {
 import {
   buildLiveShareUrl,
   buildSnapshotShareUrl,
+  computeLiveSyncDelayMs,
+  createLiveSyncPacerState,
   decodeSessionSnapshot,
   encodeSessionSnapshot,
   fetchLiveSession,
   generateShareId,
   generateWriteSecret,
   isValidShareId,
+  LIVE_SYNC_BURST_ALLOWANCE,
+  LIVE_SYNC_DEBOUNCE_MS,
+  LIVE_SYNC_MAX_WRITES_PER_WINDOW,
+  LIVE_SYNC_PACED_INTERVAL_MS,
+  LIVE_SYNC_RATE_WINDOW_MS,
   loadLiveShares,
   normalizeRelayUrl,
+  parseRetryAfterSeconds,
   parseSpectatorHash,
   prepareSessionForShare,
   publishLiveSession,
+  recordLiveSyncCooldown,
+  recordLiveSyncWrite,
   saveLiveShares,
   stopLiveSession,
   subscribeToLiveSession,
@@ -537,5 +547,79 @@ describe('live score sync integrity and ordering', () => {
     expect(received).toHaveLength(1);
     expect(received[0].revision).toBe(2);
     expect(received[0].session.courts[1].currentMatch?.liveScore?.pointsA).toBe('30');
+  });
+
+  it('adaptively paces sustained writes below the worker rate limit and honors 429 Retry-After', async () => {
+    const pacer = createLiveSyncPacerState();
+    const t0 = 100_000;
+
+    // Initial burst stays snappy at 300ms
+    for (let i = 0; i < LIVE_SYNC_BURST_ALLOWANCE; i++) {
+      expect(computeLiveSyncDelayMs(pacer, t0 + i * 400)).toBe(LIVE_SYNC_DEBOUNCE_MS);
+      recordLiveSyncWrite(pacer, t0 + i * 400);
+    }
+
+    // Once burst allowance is used, sustained taps are paced to 2_000ms from last write
+    const lastBurstWrite = t0 + (LIVE_SYNC_BURST_ALLOWANCE - 1) * 400;
+    expect(computeLiveSyncDelayMs(pacer, lastBurstWrite + 500)).toBe(
+      LIVE_SYNC_PACED_INTERVAL_MS - 500,
+    );
+
+    // Approaching the 60s window cap holds until the oldest write ages out
+    for (let i = LIVE_SYNC_BURST_ALLOWANCE; i < LIVE_SYNC_MAX_WRITES_PER_WINDOW; i++) {
+      recordLiveSyncWrite(pacer, t0 + i * 2_000);
+    }
+    const checkTime = t0 + 52_000;
+    expect(computeLiveSyncDelayMs(pacer, checkTime)).toBe(
+      t0 + LIVE_SYNC_RATE_WINDOW_MS - checkTime,
+    );
+
+    // After the 60s window passes, old writes prune and fast 300ms debounce returns
+    expect(computeLiveSyncDelayMs(pacer, t0 + 120_000)).toBe(LIVE_SYNC_DEBOUNCE_MS);
+
+    // Server Retry-After cooldown overrides debounce and clamps bounds
+    expect(recordLiveSyncCooldown(pacer, 7, t0 + 120_000)).toBe(7_000);
+    expect(computeLiveSyncDelayMs(pacer, t0 + 122_000)).toBe(5_000);
+    expect(parseRetryAfterSeconds('12')).toBe(12);
+    expect(parseRetryAfterSeconds('999')).toBe(60);
+    expect(parseRetryAfterSeconds('invalid')).toBeUndefined();
+
+    // publishLiveSession extracts Retry-After on HTTP 429 and defaults to 2s if missing
+    const s = makeSampleSession();
+    const withHeader = await publishLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      writeSecret: generateWriteSecret(),
+      session: s,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: 'Too many updates.' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '5' },
+        }),
+    });
+    expect(withHeader).toEqual({
+      ok: false,
+      status: 429,
+      retryAfterSeconds: 5,
+      error: 'Too many updates.',
+    });
+
+    const withoutHeader = await publishLiveSession({
+      relayUrl: 'https://tenplay-live.example.workers.dev',
+      shareId: 'k9m2p4q8',
+      writeSecret: generateWriteSecret(),
+      session: s,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ error: 'Too many updates.' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+    expect(withoutHeader).toEqual({
+      ok: false,
+      status: 429,
+      retryAfterSeconds: 2,
+      error: 'Too many updates.',
+    });
   });
 });

@@ -6,7 +6,12 @@ import { normalizeLiveScore } from './scoring';
 export const LIVE_HASH_PREFIX = '#live=';
 export const VIEW_HASH_PREFIX = '#view=';
 export const LIVE_SYNC_DEBOUNCE_MS = 300;
+export const LIVE_SYNC_BURST_ALLOWANCE = 6;
+export const LIVE_SYNC_PACED_INTERVAL_MS = 2_000;
+export const LIVE_SYNC_RATE_WINDOW_MS = 60_000;
+export const LIVE_SYNC_MAX_WRITES_PER_WINDOW = 26;
 const MAX_KEEPALIVE_BODY_BYTES = 60_000;
+const MAX_RETRY_AFTER_SECONDS = 60;
 
 const LIVE_SHARES_KEY = 'tenplay.liveShares.v1';
 const CUSTOM_RELAY_URL_KEY = 'tenplay.liveRelayUrl.v1';
@@ -45,7 +50,106 @@ export type LiveEndedReason = 'stopped' | 'expired' | 'not_found';
 
 export type PublishLiveResult =
   | { ok: true; shareId: string; updatedAt: number; revision: number; viewers: number }
-  | { ok: false; status?: number; error: string };
+  | { ok: false; status?: number; retryAfterSeconds?: number; error: string };
+
+export interface LiveSyncPacerState {
+  writeTimestamps: number[];
+  cooldownUntil: number;
+}
+
+export function createLiveSyncPacerState(): LiveSyncPacerState {
+  return {
+    writeTimestamps: [],
+    cooldownUntil: 0,
+  };
+}
+
+/**
+ * Computes how long to wait before sending the next live-share PUT so rapid
+ * bursts stay snappy (300ms) while sustained tapping is paced below the
+ * worker's 30 writes / 60s rate limit and honors server Retry-After cooldowns.
+ */
+export function computeLiveSyncDelayMs(
+  state: LiveSyncPacerState,
+  now: number = Date.now(),
+  options?: {
+    debounceMs?: number;
+    burstAllowance?: number;
+    pacedIntervalMs?: number;
+    windowMs?: number;
+    maxWritesPerWindow?: number;
+  },
+): number {
+  const debounceMs = options?.debounceMs ?? LIVE_SYNC_DEBOUNCE_MS;
+  const burstAllowance = options?.burstAllowance ?? LIVE_SYNC_BURST_ALLOWANCE;
+  const pacedIntervalMs = options?.pacedIntervalMs ?? LIVE_SYNC_PACED_INTERVAL_MS;
+  const windowMs = options?.windowMs ?? LIVE_SYNC_RATE_WINDOW_MS;
+  const maxWrites = options?.maxWritesPerWindow ?? LIVE_SYNC_MAX_WRITES_PER_WINDOW;
+
+  const cutoff = now - windowMs;
+  const recent = state.writeTimestamps.filter((ts) => ts > cutoff);
+  state.writeTimestamps = recent;
+
+  let delay = debounceMs;
+
+  if (state.cooldownUntil > now) {
+    delay = Math.max(delay, state.cooldownUntil - now);
+  }
+
+  if (recent.length >= burstAllowance) {
+    const lastWrite = recent[recent.length - 1];
+    delay = Math.max(delay, lastWrite + pacedIntervalMs - now);
+  }
+
+  if (recent.length >= maxWrites) {
+    const oldest = recent[0];
+    delay = Math.max(delay, oldest + windowMs - now);
+  }
+
+  return Math.max(0, Math.ceil(delay));
+}
+
+export function recordLiveSyncWrite(
+  state: LiveSyncPacerState,
+  now: number = Date.now(),
+  windowMs: number = LIVE_SYNC_RATE_WINDOW_MS,
+): void {
+  const cutoff = now - windowMs;
+  state.writeTimestamps = state.writeTimestamps.filter((ts) => ts > cutoff);
+  state.writeTimestamps.push(now);
+}
+
+export function recordLiveSyncCooldown(
+  state: LiveSyncPacerState,
+  retryAfterSeconds: number,
+  now: number = Date.now(),
+): number {
+  const clampedSec = Math.min(
+    MAX_RETRY_AFTER_SECONDS,
+    Math.max(1, Math.ceil(retryAfterSeconds)),
+  );
+  const until = now + clampedSec * 1000;
+  state.cooldownUntil = Math.max(state.cooldownUntil, until);
+  return Math.max(0, state.cooldownUntil - now);
+}
+
+export function parseRetryAfterSeconds(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  const numeric = Number(trimmed);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return Math.min(MAX_RETRY_AFTER_SECONDS, Math.ceil(numeric));
+  }
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    const diffSec = Math.ceil((parsedDate - Date.now()) / 1000);
+    if (diffSec > 0) {
+      return Math.min(MAX_RETRY_AFTER_SECONDS, diffSec);
+    }
+  }
+  return undefined;
+}
 
 export type FetchLiveResult =
   | { ok: true; data: LiveSnapshotData }
@@ -410,7 +514,15 @@ export async function publishLiveSession(params: {
       } catch {
         // Ignore JSON parse error
       }
-      return { ok: false, status: response.status, error: message };
+      const parsedRetry = parseRetryAfterSeconds(response.headers.get('Retry-After'));
+      const retryAfterSeconds =
+        response.status === 429 ? (parsedRetry ?? 2) : parsedRetry;
+      return {
+        ok: false,
+        status: response.status,
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+        error: message,
+      };
     }
 
     const data = (await response.json()) as {

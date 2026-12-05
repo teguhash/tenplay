@@ -59,19 +59,23 @@ import {
   type TenplayExportPayload,
 } from './engine/transfer';
 import {
+  computeLiveSyncDelayMs,
+  createLiveSyncPacerState,
   generateShareId,
   generateWriteSecret,
   getConfiguredRelayUrl,
-  LIVE_SYNC_DEBOUNCE_MS,
   loadCustomRelayUrl,
   loadLiveShares,
   parseSpectatorHash,
   prepareSessionForShare,
   publishLiveSession,
+  recordLiveSyncCooldown,
+  recordLiveSyncWrite,
   saveCustomRelayUrl,
   saveLiveShares,
   stopLiveSession,
   type LiveShareRecord,
+  type LiveSyncPacerState,
   type SpectatorRoute,
 } from './engine/liveShare';
 import { HomePage } from './components/HomePage';
@@ -161,6 +165,9 @@ export function App() {
   const pendingSyncRef = useRef<
     Record<string, { session: Session; record: LiveShareRecord; serialized: string }>
   >({});
+  const syncPacersRef = useRef<Record<string, LiveSyncPacerState>>({});
+  const liveSharesRef = useRef<Record<string, LiveShareRecord>>(liveShares);
+  liveSharesRef.current = liveShares;
 
   const effectiveRelayUrl = getConfiguredRelayUrl() ?? customRelayUrl;
 
@@ -213,6 +220,44 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const getSyncPacer = useCallback((sessionId: string): LiveSyncPacerState => {
+    let pacer = syncPacersRef.current[sessionId];
+    if (!pacer) {
+      pacer = createLiveSyncPacerState();
+      syncPacersRef.current[sessionId] = pacer;
+    }
+    return pacer;
+  }, []);
+
+  const pushLiveUpdateRef = useRef<
+    (
+      targetSession: Session,
+      record: LiveShareRecord,
+      options?: { keepalive?: boolean },
+    ) => Promise<void>
+  >(async () => {});
+
+  const scheduleLiveSync = useCallback((sessionId: string, delayMs: number) => {
+    const existingTimer = syncTimersRef.current[sessionId];
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+
+    syncTimersRef.current[sessionId] = window.setTimeout(() => {
+      delete syncTimersRef.current[sessionId];
+      const latest = pendingSyncRef.current[sessionId];
+      if (
+        !latest ||
+        liveSharesRef.current[sessionId]?.shareId !== latest.record.shareId ||
+        lastSyncedPayloadRef.current[sessionId] === latest.serialized
+      ) {
+        delete pendingSyncRef.current[sessionId];
+        return;
+      }
+      void pushLiveUpdateRef.current(latest.session, latest.record);
+    }, delayMs);
+  }, []);
+
   const pushLiveUpdate = useCallback(
     async (
       targetSession: Session,
@@ -233,6 +278,8 @@ export function App() {
 
       inFlightSyncRef.current[sessionId] = true;
       delete pendingSyncRef.current[sessionId];
+      const pacer = getSyncPacer(sessionId);
+      recordLiveSyncWrite(pacer);
 
       setLiveSyncStates((prev) => ({
         ...prev,
@@ -272,6 +319,24 @@ export function App() {
               error: null,
             },
           }));
+        } else if (res.status === 429) {
+          recordLiveSyncCooldown(pacer, res.retryAfterSeconds ?? 2);
+          if (!pendingSyncRef.current[sessionId]) {
+            pendingSyncRef.current[sessionId] = {
+              session: targetSession,
+              record,
+              serialized,
+            };
+          }
+          setLiveSyncStates((prev) => ({
+            ...prev,
+            [sessionId]: {
+              status: 'syncing',
+              lastSyncedAt: prev[sessionId]?.lastSyncedAt ?? record.lastSyncedAt,
+              viewers: prev[sessionId]?.viewers ?? 0,
+              error: null,
+            },
+          }));
         } else {
           setLiveSyncStates((prev) => ({
             ...prev,
@@ -288,15 +353,25 @@ export function App() {
       }
 
       const queued = pendingSyncRef.current[sessionId];
-      if (queued && lastSyncedPayloadRef.current[sessionId] !== queued.serialized) {
-        delete pendingSyncRef.current[sessionId];
-        void pushLiveUpdate(queued.session, queued.record);
+      if (
+        queued &&
+        liveSharesRef.current[sessionId]?.shareId === queued.record.shareId &&
+        lastSyncedPayloadRef.current[sessionId] !== queued.serialized
+      ) {
+        const delayMs = computeLiveSyncDelayMs(pacer, Date.now(), { debounceMs: 0 });
+        if (delayMs === 0) {
+          delete pendingSyncRef.current[sessionId];
+          void pushLiveUpdateRef.current(queued.session, queued.record);
+        } else {
+          scheduleLiveSync(sessionId, delayMs);
+        }
       }
     },
-    [],
+    [getSyncPacer, scheduleLiveSync],
   );
+  pushLiveUpdateRef.current = pushLiveUpdate;
 
-  // Debounced auto-sync for every session that currently has an active live share link
+  // Debounced + adaptively paced auto-sync for every active live share link
   useEffect(() => {
     if (spectatorRoute) return;
     const entries = Object.entries(liveShares);
@@ -327,28 +402,18 @@ export function App() {
 
       if (inFlightSyncRef.current[sessionId]) continue;
 
-      const existingTimer = syncTimersRef.current[sessionId];
-      if (existingTimer !== undefined) {
-        window.clearTimeout(existingTimer);
-      }
-
-      syncTimersRef.current[sessionId] = window.setTimeout(() => {
-        delete syncTimersRef.current[sessionId];
-        const latest = pendingSyncRef.current[sessionId];
-        if (!latest || lastSyncedPayloadRef.current[sessionId] === latest.serialized) {
-          delete pendingSyncRef.current[sessionId];
-          return;
-        }
-        void pushLiveUpdate(latest.session, latest.record);
-      }, LIVE_SYNC_DEBOUNCE_MS);
+      const delayMs = computeLiveSyncDelayMs(getSyncPacer(sessionId));
+      scheduleLiveSync(sessionId, delayMs);
     }
-  }, [sessions, archive, liveShares, spectatorRoute, pushLiveUpdate]);
+  }, [sessions, archive, liveShares, spectatorRoute, getSyncPacer, scheduleLiveSync]);
 
   // Flush pending live score updates if the host backgrounds or closes the tab
   useEffect(() => {
     if (spectatorRoute) return;
     const flushPending = () => {
+      const now = Date.now();
       for (const [sessionId, timerId] of Object.entries(syncTimersRef.current)) {
+        if (getSyncPacer(sessionId).cooldownUntil > now) continue;
         window.clearTimeout(timerId);
         delete syncTimersRef.current[sessionId];
         const latest = pendingSyncRef.current[sessionId];
@@ -368,7 +433,7 @@ export function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', flushPending);
     };
-  }, [spectatorRoute, pushLiveUpdate]);
+  }, [spectatorRoute, getSyncPacer, pushLiveUpdate]);
 
   // Retry failed/pending live syncs when regaining connectivity
   useEffect(() => {
@@ -564,6 +629,7 @@ export function App() {
       },
     }));
 
+    recordLiveSyncWrite(getSyncPacer(targetSession.id));
     const res = await publishLiveSession({
       relayUrl,
       shareId,
@@ -624,6 +690,7 @@ export function App() {
       delete syncTimersRef.current[sessionId];
     }
     delete pendingSyncRef.current[sessionId];
+    delete syncPacersRef.current[sessionId];
     if (record) {
       await stopLiveSession({
         relayUrl: record.relayUrl,
